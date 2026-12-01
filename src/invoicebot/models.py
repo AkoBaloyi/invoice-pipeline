@@ -4,9 +4,9 @@ import re
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
 
 
 class DocumentType(StrEnum):
@@ -123,3 +123,55 @@ class ExtractedDocument(StrictModel):
         description="How sure you are of this extraction, from 0 to 1.",
     )
     lines: list[LineItem] = Field(default_factory=list)
+
+
+# OTHER documents go to the review queue, so they can never become CSV rows.
+RowDocumentType = Literal[DocumentType.INVOICE, DocumentType.PO, DocumentType.CREDIT_NOTE]
+
+
+class InvoiceLineRow(StrictModel):
+    """One row of output/invoice_lines.csv, with the columns in the brief's order.
+
+    The pipeline builds these in Python, from an ExtractedDocument that has
+    passed validation plus details only the pipeline knows.
+    """
+
+    record_id: str = Field(min_length=1)  # hash of the business key + line number
+
+    # Document header, repeated on every row of the same document
+    document_type: RowDocumentType
+    document_number: str = Field(min_length=1)
+    po_number: str | None = None
+    document_date: IsoDate
+    due_date: IsoDate | None = None
+    supplier_name: str = Field(min_length=1)
+    supplier_tax_id: str | None = None
+    supplier_address: str | None = None
+    client_name: str | None = None
+    client_address: str | None = None
+
+    # The line item
+    line_number: int = Field(ge=1)
+    item_code: str | None = None
+    description: str = Field(min_length=1)
+    quantity: Decimal
+    unit_of_measure: str | None = None
+    unit_price: Decimal
+    line_discount: Decimal | None = None
+    line_tax_rate: Decimal | None = None
+    line_total: Decimal
+
+    # Document totals and references
+    currency: str
+    subtotal: Decimal
+    tax_total: Decimal
+    grand_total: Decimal
+    shipment_ref: str | None = None
+
+    # Set by the pipeline, never by the AI
+    source_email_id: str = Field(min_length=1)
+    source_filename: str = Field(min_length=1)
+    file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    extraction_method: ExtractionMethod
+    confidence: Decimal | None = Field(default=None, ge=0, le=1)
+    processed_at: AwareDatetime  # must carry a timezone; the pipeline uses UTC
