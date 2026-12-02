@@ -1,13 +1,3 @@
-
-"""Generate Role B's eight synthetic logistics PDFs and answer key.
-
-Run from repository root:
-    python scripts/generate_sample_invoices.py
-
-Dependencies:
-    reportlab, pillow, pdf2image and Poppler
-"""
-
 from __future__ import annotations
 
 import csv
