@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 
-from src.invoicebot.gmail_client import GmailClient
+from invoicebot.gmail_client import GmailClient
 
 
 # LOGGING CONFIGURATION
