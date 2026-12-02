@@ -1,0 +1,42 @@
+{
+  "document_type": "INVOICE",
+  "document_number": "INV-2026-00418",
+  "po_number": "PO-88231",
+  "document_date": "2026-10-14",
+  "due_date": "2026-11-13",
+  "supplier_name": "Cape Freight Carriers (Pty) Ltd",
+  "supplier_tax_id": "4120345678",
+  "supplier_address": "1 Harbour Road, Durban",
+  "client_name": "Highveld Retail Group",
+  "client_address": "2 Main Road, Johannesburg",
+  "currency": "ZAR",
+  "subtotal": 31400.00,
+  "tax_total": 4710.00,
+  "grand_total": 36110.00,
+  "shipment_ref": "BL-DBN-77120",
+  "confidence": 0.93,
+  "lines": [
+    {
+      "line_number": 1,
+      "item_code": "FRT-20FT",
+      "description": "20ft container, Durban to Johannesburg",
+      "quantity": 2,
+      "unit_of_measure": "container",
+      "unit_price": 14500.00,
+      "line_discount": 0.00,
+      "line_tax_rate": 15.0,
+      "line_total": 29000.00
+    },
+    {
+      "line_number": 2,
+      "item_code": null,
+      "description": "Fuel surcharge",
+      "quantity": 1,
+      "unit_of_measure": "each",
+      "unit_price": 2400.00,
+      "line_discount": 0.00,
+      "line_tax_rate": 15.0,
+      "line_total": 2400.00
+    }
+  ]
+}
