@@ -482,6 +482,7 @@ def create_po(path, no):
     )
 
     draw_table(pdf, lines)
+    draw_totals(pdf, lines)
 
     pdf.setFont("Helvetica", 9)
     pdf.drawString(
