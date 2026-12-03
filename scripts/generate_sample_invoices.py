@@ -212,6 +212,16 @@ def build_document(
 # PDF layout helpers
 # ---------------------------------------------------------------------
 
+def new_canvas(path) -> canvas.Canvas:
+    """Start an A4 PDF that comes out byte-identical every time it is generated.
+
+    invariant=True leaves out the creation time and random file ID that
+    ReportLab normally adds, so the same content always has the same SHA-256.
+    """
+
+    return canvas.Canvas(str(path), pagesize=A4, invariant=True)
+
+
 def draw_header(
     pdf,
     supplier,
@@ -388,7 +398,7 @@ def create_invoice(
     number = f"INV-2026-{no:05d}"
     shipment_ref = SHIPMENT_REFERENCES[no]
 
-    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf = new_canvas(path)
 
     draw_header(
         pdf,
@@ -461,7 +471,7 @@ def create_po(path, no):
     number = f"PO-2026-{no:05d}"
     shipment_ref = SHIPMENT_REFERENCES[no]
 
-    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf = new_canvas(path)
 
     draw_header(
         pdf,
@@ -490,7 +500,7 @@ def scanned_pdf(source, target):
 
     from pdf2image import convert_from_path
 
-    pdf = canvas.Canvas(str(target), pagesize=A4)
+    pdf = new_canvas(target)
 
     pages = convert_from_path(
         str(source),
