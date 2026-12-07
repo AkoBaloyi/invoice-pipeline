@@ -109,13 +109,13 @@ class ExtractedDocument(StrictModel):
     due_date: IsoDate | None = None
     supplier_name: str | None = Field(
         default=None,
-        description="Whoever issued the document. For a PO, the buyer.",
+        description="The company selling the goods or services, on every type of document.",
     )
     supplier_tax_id: str | None = None
     supplier_address: str | None = None
     client_name: str | None = Field(
         default=None,
-        description="The bill-to party.",
+        description="The company buying the goods or services: the bill-to party.",
     )
     client_address: str | None = None
     currency: CurrencyCode | None = Field(
