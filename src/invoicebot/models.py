@@ -65,6 +65,8 @@ class LineItem(StrictModel):
     line_discount: Decimal | None = None
     line_tax_rate: Decimal | None = Field(
         default=None,
+        ge=0,
+        le=100,
         description="Tax rate as a percentage, e.g. 15.0 for 15%.",
     )
     line_total: Decimal = Field(description=PRINTED_AMOUNT)
@@ -150,7 +152,7 @@ class InvoiceLineRow(StrictModel):
     unit_of_measure: str | None = None
     unit_price: Decimal
     line_discount: Decimal | None = None
-    line_tax_rate: Decimal | None = None
+    line_tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     line_total: Decimal
 
     # Document totals and references

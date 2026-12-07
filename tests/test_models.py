@@ -105,6 +105,15 @@ def test_text_and_dates_are_trimmed(valid_invoice: dict) -> None:
     assert document.document_date == date(2026, 10, 14)
 
 
+@pytest.mark.parametrize("rate", [0, 100])
+def test_tax_rate_limits_are_allowed(valid_invoice: dict, rate: int) -> None:
+    set_value(valid_invoice, ("lines", 0, "line_tax_rate"), rate)
+
+    document = validate(valid_invoice)
+
+    assert document.lines[0].line_tax_rate == Decimal(rate)
+
+
 @pytest.mark.parametrize(
     ("path", "bad_value"),
     [
@@ -118,6 +127,8 @@ def test_text_and_dates_are_trimmed(valid_invoice: dict) -> None:
         pytest.param(("due_date",), "2026-02-30", id="impossible-date"),
         pytest.param(("document_number",), 418, id="number-where-text-should-be"),
         pytest.param(("confidence",), 1.5, id="confidence-above-1"),
+        pytest.param(("lines", 0, "line_tax_rate"), -1, id="negative-tax-rate"),
+        pytest.param(("lines", 0, "line_tax_rate"), 150, id="tax-rate-above-100"),
         pytest.param(("lines", 0, "line_number"), "1", id="number-sent-as-text"),
         pytest.param(("lines", 0, "line_number"), 0, id="line-number-zero"),
         pytest.param(("lines", 0, "description"), "   ", id="blank-description"),
@@ -177,6 +188,7 @@ def test_row_builds_from_a_validated_document(valid_invoice: dict) -> None:
         pytest.param("document_number", None, id="no-document-number"),
         pytest.param("supplier_name", None, id="no-supplier"),
         pytest.param("line_total", 29000.0, id="float-money"),
+        pytest.param("line_tax_rate", Decimal("150"), id="tax-rate-above-100"),
         pytest.param("file_sha256", "abc123", id="short-hash"),
         pytest.param("processed_at", datetime(2026, 12, 1, 9, 0), id="naive-timestamp"),
     ],
