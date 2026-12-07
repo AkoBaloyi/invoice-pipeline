@@ -6,7 +6,16 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+)
+
+from invoicebot.currencies import ISO_4217_CODES
 
 
 class DocumentType(StrEnum):
@@ -41,6 +50,16 @@ def _parse_iso_date(value: object) -> object:
 
 
 IsoDate = Annotated[date, BeforeValidator(_parse_iso_date)]
+
+
+def _check_currency(code: str) -> str:
+    """Reject text that is not a currency code on the ISO 4217 list."""
+    if code not in ISO_4217_CODES:
+        raise ValueError(f"{code!r} is not an ISO 4217 currency code")
+    return code
+
+
+CurrencyCode = Annotated[str, AfterValidator(_check_currency)]
 
 
 class StrictModel(BaseModel):
@@ -99,7 +118,7 @@ class ExtractedDocument(StrictModel):
         description="The bill-to party.",
     )
     client_address: str | None = None
-    currency: str | None = Field(
+    currency: CurrencyCode | None = Field(
         default=None,
         description="Three-letter ISO 4217 code, e.g. ZAR, USD or EUR.",
     )
@@ -156,7 +175,7 @@ class InvoiceLineRow(StrictModel):
     line_total: Decimal
 
     # Document totals and references
-    currency: str
+    currency: CurrencyCode
     subtotal: Decimal
     tax_total: Decimal
     grand_total: Decimal
