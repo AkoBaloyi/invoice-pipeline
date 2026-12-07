@@ -19,7 +19,7 @@ class DocumentType(StrEnum):
 
 
 class ExtractionMethod(StrEnum):
-    """How the PDF's text was read. Set by the extraction code, never by the AI."""
+    """How the PDF's text was read. Set by the extraction code."""
 
     TEXT = "TEXT"
     OCR = "OCR"
@@ -27,15 +27,11 @@ class ExtractionMethod(StrEnum):
 
 
 ISO_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
-PRINTED_AMOUNT = "Copy the amount exactly as printed on the document. Never calculate it."
+PRINTED_AMOUNT = "Copy the amount exactly as printed on the document. Don't calculate it."
 
 
 def _parse_iso_date(value: object) -> object:
-    """Turn "YYYY-MM-DD" text into a date and reject any other text.
-
-    Without this, pydantic would read text like "1760400000" as a Unix
-    timestamp and quietly turn it into a date.
-    """
+    """Turn "YYYY-MM-DD" text into a date and reject any other text."""
     if isinstance(value, str):
         text = value.strip()
         if not ISO_DATE_PATTERN.fullmatch(text):
@@ -75,11 +71,7 @@ class LineItem(StrictModel):
 
 
 class ExtractedDocument(StrictModel):
-    """One document as returned by the AI: the header fields and every line item.
-
-    Validate the AI's reply with ExtractedDocument.model_validate_json(reply_text).
-    Strict mode expects JSON text, so don't run json.loads() on the reply first.
-    """
+    """One document as returned by the AI: the header fields and every line item."""
 
     document_type: DocumentType = Field(
         description="Use OTHER for anything that is not an invoice, PO or credit note.",
