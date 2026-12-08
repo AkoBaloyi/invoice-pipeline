@@ -28,3 +28,24 @@ def test_good_invoice_passes(invoice: dict) -> None:
 
 def test_flyer_is_not_an_invoice() -> None:
     assert reasons({"document_type": "OTHER"}) == [ReasonCode.NOT_AN_INVOICE]
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["null", "empty", "only-spaces"])
+def test_document_without_a_number_needs_review(invoice: dict, value: object) -> None:
+    invoice["document_number"] = value
+
+    assert reasons(invoice) == [ReasonCode.MISSING_DOCUMENT_NUMBER]
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["null", "empty", "only-spaces"])
+def test_document_without_a_supplier_needs_review(invoice: dict, value: object) -> None:
+    invoice["supplier_name"] = value
+
+    assert reasons(invoice) == [ReasonCode.MISSING_SUPPLIER]
+
+
+def test_every_problem_is_reported(invoice: dict) -> None:
+    invoice["document_number"] = None
+    invoice["supplier_name"] = None
+
+    assert reasons(invoice) == [ReasonCode.MISSING_DOCUMENT_NUMBER, ReasonCode.MISSING_SUPPLIER]
