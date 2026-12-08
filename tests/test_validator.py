@@ -84,3 +84,64 @@ def test_good_dates_pass(invoice: dict, document_date: str, due_date: str | None
     invoice["due_date"] = due_date
 
     assert reasons(invoice) == []
+
+
+def test_wrong_grand_total_needs_review(invoice: dict) -> None:
+    invoice["grand_total"] = 36310.00  # 31,400 + 4,710 is really 36,110
+
+    assert reasons(invoice) == [ReasonCode.TOTAL_MISMATCH]
+
+
+@pytest.mark.parametrize(
+    ("grand_total", "expected"),
+    [
+        pytest.param(36110.02, [], id="two-cents-off-passes"),
+        pytest.param(36110.03, [ReasonCode.TOTAL_MISMATCH], id="three-cents-off-fails"),
+    ],
+)
+def test_totals_may_be_two_cents_off(invoice: dict, grand_total: float, expected: list) -> None:
+    invoice["grand_total"] = grand_total
+
+    assert reasons(invoice) == expected
+
+
+def test_wrong_line_total_needs_review(invoice: dict) -> None:
+    invoice["lines"][0]["unit_price"] = 14400.00  # 2 x 14,400 is 28,800, but the line says 29,000
+
+    assert reasons(invoice) == [ReasonCode.LINE_TOTAL_MISMATCH]
+
+
+def test_wrong_subtotal_needs_review(invoice: dict) -> None:
+    invoice["subtotal"] = 31500.00  # the lines add up to 31,400
+    invoice["grand_total"] = 36210.00  # so that subtotal + tax still equals the grand total
+
+    assert reasons(invoice) == [ReasonCode.SUBTOTAL_MISMATCH]
+
+
+def test_discount_is_taken_off_the_line(invoice: dict) -> None:
+    line = invoice["lines"][0]
+    line["line_discount"] = 1000.00
+    line["line_total"] = 28000.00  # 2 x 14,500 - 1,000
+    invoice["subtotal"] = 30400.00  # 28,000 + 2,400
+    invoice["grand_total"] = 35110.00  # 30,400 + 4,710
+
+    assert reasons(invoice) == []
+
+
+def test_credit_note_with_negative_amounts_adds_up() -> None:
+    credit_note = {
+        "document_type": "CREDIT_NOTE",
+        "document_number": "CN-2026-00012",
+        "document_date": "2026-11-25",
+        "supplier_name": "Cape Freight Carriers (Pty) Ltd",
+        "currency": "ZAR",
+        "subtotal": -2282.43,
+        "tax_total": -342.36,
+        "grand_total": -2624.79,
+        "lines": [
+            {"line_number": 1, "description": "Credit: fuel surcharge charged twice",
+             "quantity": 1, "unit_price": -2282.43, "line_total": -2282.43},
+        ],
+    }
+
+    assert reasons(credit_note) == []

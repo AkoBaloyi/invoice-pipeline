@@ -1,9 +1,13 @@
 """Business rules a document must pass before it can be saved."""
 
 from datetime import date
+from decimal import Decimal
 from enum import StrEnum
 
 from invoicebot.models import DocumentType, ExtractedDocument
+
+# The brief allows amounts to differ by up to two cents, because of rounding.
+TOLERANCE = Decimal("0.02")
 
 
 class ReasonCode(StrEnum):
@@ -13,6 +17,9 @@ class ReasonCode(StrEnum):
     MISSING_DOCUMENT_NUMBER = "MISSING_DOCUMENT_NUMBER"
     MISSING_SUPPLIER = "MISSING_SUPPLIER"
     INVALID_DATE = "INVALID_DATE"
+    LINE_TOTAL_MISMATCH = "LINE_TOTAL_MISMATCH"
+    SUBTOTAL_MISMATCH = "SUBTOTAL_MISMATCH"
+    TOTAL_MISMATCH = "TOTAL_MISMATCH"
 
 
 def check_document_number(document: ExtractedDocument) -> ReasonCode | None:
@@ -38,6 +45,39 @@ def check_dates(document: ExtractedDocument, today: date) -> ReasonCode | None:
     return None
 
 
+def amounts_match(first: Decimal, second: Decimal) -> bool:
+    """True when two amounts are no more than two cents apart."""
+    return abs(first - second) <= TOLERANCE
+
+
+def check_line_totals(document: ExtractedDocument) -> ReasonCode | None:
+    """Rule 3: on every line, quantity x unit price - discount = line total."""
+    for line in document.lines:
+        expected = line.quantity * line.unit_price - (line.line_discount or 0)
+        if not amounts_match(expected, line.line_total):
+            return ReasonCode.LINE_TOTAL_MISMATCH
+    return None
+
+
+def check_subtotal(document: ExtractedDocument) -> ReasonCode | None:
+    """Rule 4: the line totals add up to the subtotal."""
+    if document.subtotal is None or not document.lines:
+        return None
+    lines_added_up = sum(line.line_total for line in document.lines)
+    if not amounts_match(lines_added_up, document.subtotal):
+        return ReasonCode.SUBTOTAL_MISMATCH
+    return None
+
+
+def check_grand_total(document: ExtractedDocument) -> ReasonCode | None:
+    """Rule 5: subtotal + tax = grand total."""
+    if None in (document.subtotal, document.tax_total, document.grand_total):
+        return None
+    if not amounts_match(document.subtotal + document.tax_total, document.grand_total):
+        return ReasonCode.TOTAL_MISMATCH
+    return None
+
+
 def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonCode]:
     """Return every reason a person needs to check this document. An empty list means it passed."""
     if document.document_type is DocumentType.OTHER:
@@ -47,5 +87,8 @@ def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonC
         check_document_number(document),
         check_supplier(document),
         check_dates(document, today),
+        check_line_totals(document),
+        check_subtotal(document),
+        check_grand_total(document),
     ]
     return [reason for reason in results if reason is not None]
