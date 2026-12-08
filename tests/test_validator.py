@@ -21,6 +21,25 @@ def invoice() -> dict:
     return json.loads((FIXTURES / "valid_invoice.json").read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def credit_note() -> dict:
+    """A credit note whose negative amounts add up, like sample 12."""
+    return {
+        "document_type": "CREDIT_NOTE",
+        "document_number": "CN-2026-00012",
+        "document_date": "2026-11-25",
+        "supplier_name": "Cape Freight Carriers (Pty) Ltd",
+        "currency": "ZAR",
+        "subtotal": -2282.43,
+        "tax_total": -342.36,
+        "grand_total": -2624.79,
+        "lines": [
+            {"line_number": 1, "description": "Credit: fuel surcharge charged twice",
+             "quantity": 1, "unit_price": -2282.43, "line_total": -2282.43},
+        ],
+    }
+
+
 def reasons(data: dict) -> list[ReasonCode]:
     """Check the data against the model first, as the pipeline will, then apply the rules."""
     return reasons_for_review(ExtractedDocument.model_validate_json(json.dumps(data)), TODAY)
@@ -165,20 +184,33 @@ def test_discount_is_taken_off_the_line(invoice: dict) -> None:
     assert reasons(invoice) == []
 
 
-def test_credit_note_with_negative_amounts_adds_up() -> None:
-    credit_note = {
-        "document_type": "CREDIT_NOTE",
-        "document_number": "CN-2026-00012",
-        "document_date": "2026-11-25",
-        "supplier_name": "Cape Freight Carriers (Pty) Ltd",
-        "currency": "ZAR",
-        "subtotal": -2282.43,
-        "tax_total": -342.36,
-        "grand_total": -2624.79,
-        "lines": [
-            {"line_number": 1, "description": "Credit: fuel surcharge charged twice",
-             "quantity": 1, "unit_price": -2282.43, "line_total": -2282.43},
-        ],
-    }
+def test_credit_note_with_negative_amounts_adds_up(credit_note: dict) -> None:
+    assert reasons(credit_note) == []
+
+
+def test_credit_note_may_show_a_negative_quantity(credit_note: dict) -> None:
+    line = credit_note["lines"][0]
+    line["quantity"] = -1
+    line["unit_price"] = 2282.43  # -1 x 2,282.43 is still -2,282.43
 
     assert reasons(credit_note) == []
+
+
+def test_credit_note_with_a_positive_total_needs_review(invoice: dict) -> None:
+    invoice["document_type"] = "CREDIT_NOTE"  # the good invoice's amounts are all positive
+
+    assert reasons(invoice) == [ReasonCode.INVALID_SIGN]
+
+
+@pytest.mark.parametrize("document_type", ["INVOICE", "PO"])
+def test_negative_invoice_or_po_needs_review(credit_note: dict, document_type: str) -> None:
+    credit_note["document_type"] = document_type  # the credit note's amounts are all negative
+
+    assert reasons(credit_note) == [ReasonCode.INVALID_SIGN]
+
+
+@pytest.mark.parametrize("document_type", ["INVOICE", "PO", "CREDIT_NOTE"])
+def test_zero_total_is_allowed_on_every_document(document_type: str) -> None:
+    found = reasons({"document_type": document_type, "grand_total": 0})
+
+    assert ReasonCode.INVALID_SIGN not in found  # the other missing details don't matter here

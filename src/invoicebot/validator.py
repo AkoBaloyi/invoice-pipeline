@@ -23,6 +23,7 @@ class ReasonCode(StrEnum):
     LINE_TOTAL_MISMATCH = "LINE_TOTAL_MISMATCH"
     SUBTOTAL_MISMATCH = "SUBTOTAL_MISMATCH"
     TOTAL_MISMATCH = "TOTAL_MISMATCH"
+    INVALID_SIGN = "INVALID_SIGN"
 
 
 def check_document_number(document: ExtractedDocument) -> ReasonCode | None:
@@ -102,6 +103,19 @@ def check_grand_total(document: ExtractedDocument) -> ReasonCode | None:
     return None
 
 
+def check_sign(document: ExtractedDocument) -> ReasonCode | None:
+    """A credit note's grand total can't be above 0, and an invoice's or PO's can't be below 0."""
+    # Lines aren't checked, because a credit note can print -1 x 100 or 1 x -100.
+    if document.grand_total is None:
+        return None
+    is_credit_note = document.document_type is DocumentType.CREDIT_NOTE
+    if is_credit_note and document.grand_total > 0:
+        return ReasonCode.INVALID_SIGN
+    if not is_credit_note and document.grand_total < 0:
+        return ReasonCode.INVALID_SIGN
+    return None
+
+
 def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonCode]:
     """Return every reason a person needs to check this document. An empty list means it passed."""
     if document.document_type is DocumentType.OTHER:
@@ -117,5 +131,6 @@ def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonC
         check_line_totals(document),
         check_subtotal(document),
         check_grand_total(document),
+        check_sign(document),
     ]
     return [reason for reason in results if reason is not None]
