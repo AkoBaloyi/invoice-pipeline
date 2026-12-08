@@ -17,6 +17,9 @@ class ReasonCode(StrEnum):
     MISSING_DOCUMENT_NUMBER = "MISSING_DOCUMENT_NUMBER"
     MISSING_SUPPLIER = "MISSING_SUPPLIER"
     INVALID_DATE = "INVALID_DATE"
+    INVALID_CURRENCY = "INVALID_CURRENCY"
+    NO_LINE_ITEMS = "NO_LINE_ITEMS"
+    MISSING_TOTALS = "MISSING_TOTALS"
     LINE_TOTAL_MISMATCH = "LINE_TOTAL_MISMATCH"
     SUBTOTAL_MISMATCH = "SUBTOTAL_MISMATCH"
     TOTAL_MISMATCH = "TOTAL_MISMATCH"
@@ -42,6 +45,27 @@ def check_dates(document: ExtractedDocument, today: date) -> ReasonCode | None:
         return ReasonCode.INVALID_DATE
     if document.due_date is not None and document.due_date < document.document_date:
         return ReasonCode.INVALID_DATE
+    return None
+
+
+def check_currency(document: ExtractedDocument) -> ReasonCode | None:
+    """Rule 6: a currency must be given. The model already refuses codes not on the ISO list."""
+    if document.currency is None:
+        return ReasonCode.INVALID_CURRENCY
+    return None
+
+
+def check_lines_present(document: ExtractedDocument) -> ReasonCode | None:
+    """The CSV has one row per line, so a document with no lines has nothing to write."""
+    if not document.lines:
+        return ReasonCode.NO_LINE_ITEMS
+    return None
+
+
+def check_totals_present(document: ExtractedDocument) -> ReasonCode | None:
+    """The CSV row needs all three totals. A printed tax of 0.00 counts, a missing one doesn't."""
+    if None in (document.subtotal, document.tax_total, document.grand_total):
+        return ReasonCode.MISSING_TOTALS
     return None
 
 
@@ -87,6 +111,9 @@ def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonC
         check_document_number(document),
         check_supplier(document),
         check_dates(document, today),
+        check_currency(document),
+        check_lines_present(document),
+        check_totals_present(document),
         check_line_totals(document),
         check_subtotal(document),
         check_grand_total(document),

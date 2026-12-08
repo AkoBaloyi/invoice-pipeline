@@ -86,6 +86,43 @@ def test_good_dates_pass(invoice: dict, document_date: str, due_date: str | None
     assert reasons(invoice) == []
 
 
+def test_document_without_a_currency_needs_review(invoice: dict) -> None:
+    invoice["currency"] = None
+
+    assert reasons(invoice) == [ReasonCode.INVALID_CURRENCY]
+
+
+def test_document_without_lines_needs_review(invoice: dict) -> None:
+    invoice["lines"] = []
+
+    assert reasons(invoice) == [ReasonCode.NO_LINE_ITEMS]
+
+
+@pytest.mark.parametrize("total", ["subtotal", "tax_total", "grand_total"])
+def test_missing_totals_need_review(invoice: dict, total: str) -> None:
+    invoice[total] = None  # what the AI returns when the amount isn't printed
+
+    assert reasons(invoice) == [ReasonCode.MISSING_TOTALS]
+
+
+def test_printed_zero_tax_passes(invoice: dict) -> None:
+    invoice["tax_total"] = 0.00
+    invoice["grand_total"] = 31400.00  # the subtotal, with no tax added
+
+    assert reasons(invoice) == []
+
+
+def test_empty_invoice_lists_everything_missing() -> None:
+    assert reasons({"document_type": "INVOICE"}) == [
+        ReasonCode.MISSING_DOCUMENT_NUMBER,
+        ReasonCode.MISSING_SUPPLIER,
+        ReasonCode.INVALID_DATE,
+        ReasonCode.INVALID_CURRENCY,
+        ReasonCode.NO_LINE_ITEMS,
+        ReasonCode.MISSING_TOTALS,
+    ]
+
+
 def test_wrong_grand_total_needs_review(invoice: dict) -> None:
     invoice["grand_total"] = 36310.00  # 31,400 + 4,710 is really 36,110
 
