@@ -217,3 +217,17 @@ def test_bad_row_is_rejected(valid_invoice: dict, field: str, bad_value: object)
         InvoiceLineRow(**row_fields(valid_invoice, {field: bad_value}))
 
     assert [problem["loc"] for problem in error.value.errors()] == [(field,)]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["document_number", "document_date", "supplier_name", "currency", "subtotal", "tax_total", "grand_total"],
+)
+def test_document_missing_csv_details_cannot_become_a_row(valid_invoice: dict, field: str) -> None:
+    del valid_invoice[field]
+    validate(valid_invoice)  # The AI is allowed to leave this field out...
+
+    with pytest.raises(ValidationError) as error:  # ...but a CSV row can't be built without it.
+        InvoiceLineRow(**row_fields(valid_invoice))
+
+    assert [problem["loc"] for problem in error.value.errors()] == [(field,)]
