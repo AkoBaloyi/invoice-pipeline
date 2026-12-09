@@ -85,6 +85,7 @@ def test_names_are_normalised(name: str, expected: str) -> None:
         ("INV-2026-00418", "inv2026418"),
         ("inv 2026 418", "inv2026418"),
         ("INV00418", "inv418"),
+        ("INV_2026_00418", "inv2026418"),
         ("PO/2026/0007", "po20267"),
         ("INV-2026-100", "inv2026100"),  # zeros at the end of a number stay
     ],

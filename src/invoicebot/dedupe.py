@@ -25,8 +25,8 @@ def file_hash(path: Path) -> str:
 
 
 def _words(text: str) -> list[str]:
-    """Lowercase the text, turn punctuation into spaces, and split it into words."""
-    return re.sub(r"[^\w\s]", " ", text.lower()).split()
+    """Lowercase the text, turn punctuation (and _) into spaces, and split it into words."""
+    return re.sub(r"[\W_]", " ", text.lower()).split()
 
 
 def normalise_name(name: str) -> str:
