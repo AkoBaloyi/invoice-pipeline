@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from invoicebot.dedupe import (
+    Duplicate,
+    DuplicateLayer,
     Registry,
     RegistryEntry,
     business_key,
@@ -209,3 +211,64 @@ def test_missing_business_key_comes_back_as_none(registry_path: Path, entry: Reg
     Registry(registry_path).add(keyless)
 
     assert Registry(registry_path).entries == [keyless]
+
+
+@pytest.fixture
+def registry(registry_path: Path, entry: RegistryEntry) -> Registry:
+    """A registry where sample 1 was saved earlier in this run."""
+    registry = Registry(registry_path)
+    registry.add(entry)
+    return registry
+
+
+def test_layer_names_are_the_ones_the_duplicates_log_uses() -> None:
+    assert [str(layer) for layer in DuplicateLayer] == ["MESSAGE_ID", "FILE_HASH", "BUSINESS_KEY"]
+
+
+def test_same_pdf_from_the_same_email_is_found(registry: Registry, entry: RegistryEntry) -> None:
+    found = registry.match_email("email-1", "sample_01_invoice_layout_a.pdf")
+
+    assert found == Duplicate(DuplicateLayer.MESSAGE_ID, entry)
+
+
+def test_another_pdf_in_the_same_email_is_new(registry: Registry) -> None:
+    assert registry.match_email("email-1", "sample_02_invoice_layout_b.pdf") is None
+
+
+def test_same_file_name_in_another_email_is_new(registry: Registry) -> None:
+    # Lots of suppliers call every file invoice.pdf, so the name alone proves nothing.
+    assert registry.match_email("email-2", "sample_01_invoice_layout_a.pdf") is None
+
+
+def test_same_file_in_another_email_is_found(registry: Registry, entry: RegistryEntry) -> None:
+    found = registry.match_file("a" * 64)  # like sample 9, an exact copy of sample 1
+
+    assert found == Duplicate(DuplicateLayer.FILE_HASH, entry)
+
+
+def test_a_different_file_is_new(registry: Registry) -> None:
+    assert registry.match_file("b" * 64) is None
+
+
+def test_same_invoice_as_a_different_file_is_found(registry: Registry, entry: RegistryEntry) -> None:
+    found = registry.match_business_key("capefreightcarriers|inv20261|INVOICE")  # like sample 10
+
+    assert found == Duplicate(DuplicateLayer.BUSINESS_KEY, entry)
+
+
+def test_same_number_from_another_supplier_is_new(registry: Registry) -> None:
+    assert registry.match_business_key("karoologisticsgroup|inv20261|INVOICE") is None  # like sample 11
+
+
+def test_documents_without_a_key_never_match(registry_path: Path, entry: RegistryEntry) -> None:
+    registry = Registry(registry_path)
+    registry.add(replace(entry, business_key=None))
+
+    assert registry.match_business_key(None) is None
+
+
+def test_copy_is_still_found_on_the_next_run(registry_path: Path, entry: RegistryEntry) -> None:
+    Registry(registry_path).add(entry)
+    next_run = Registry(registry_path)
+
+    assert next_run.match_file("a" * 64) == Duplicate(DuplicateLayer.FILE_HASH, entry)

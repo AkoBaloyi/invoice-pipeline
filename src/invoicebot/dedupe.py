@@ -5,6 +5,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 
 from invoicebot.models import DocumentType, ExtractedDocument
@@ -63,6 +64,22 @@ class RegistryEntry:
     processed_at: datetime
 
 
+class DuplicateLayer(StrEnum):
+    """Which of the brief's three checks found the copy."""
+
+    MESSAGE_ID = "MESSAGE_ID"
+    FILE_HASH = "FILE_HASH"
+    BUSINESS_KEY = "BUSINESS_KEY"
+
+
+@dataclass(frozen=True)
+class Duplicate:
+    """A document that was already saved, and the check that found it."""
+
+    layer: DuplicateLayer
+    original: RegistryEntry
+
+
 def _to_row(entry: RegistryEntry) -> dict[str, str]:
     """Turn an entry into text for the file. A missing business key is saved as an empty cell."""
     return {
@@ -105,3 +122,26 @@ class Registry:
                 writer.writeheader()
             writer.writerow(_to_row(entry))
         self.entries.append(entry)
+
+    def match_email(self, message_id: str, source_filename: str) -> Duplicate | None:
+        """Layer 1: this PDF from this email. One email can carry several PDFs."""
+        for entry in self.entries:
+            if entry.message_id == message_id and entry.source_filename == source_filename:
+                return Duplicate(DuplicateLayer.MESSAGE_ID, entry)
+        return None
+
+    def match_file(self, file_sha256: str) -> Duplicate | None:
+        """Layer 2: the same file, even under another name or in another email."""
+        for entry in self.entries:
+            if entry.file_sha256 == file_sha256:
+                return Duplicate(DuplicateLayer.FILE_HASH, entry)
+        return None
+
+    def match_business_key(self, business_key: str | None) -> Duplicate | None:
+        """Layer 3: the same document, sent again as a different file."""
+        if business_key is None:  # documents without a key can't be matched this way
+            return None
+        for entry in self.entries:
+            if entry.business_key == business_key:
+                return Duplicate(DuplicateLayer.BUSINESS_KEY, entry)
+        return None
