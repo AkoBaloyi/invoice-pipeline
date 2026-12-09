@@ -1,13 +1,20 @@
 """Find documents the pipeline has already processed."""
 
+import csv
 import hashlib
 import re
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from invoicebot.models import DocumentType, ExtractedDocument
 
 # Legal words that don't help tell companies apart. The brief names Ltd, Pty and Inc.
 LEGAL_SUFFIXES = frozenset({"ltd", "limited", "pty", "inc"})
+
+# Where the brief says to keep the registry. data/state/ is in .gitignore.
+REGISTRY_PATH = Path("data/state/processed_registry.csv")
+REGISTRY_COLUMNS = ["message_id", "source_filename", "file_sha256", "business_key", "processed_at"]
 
 
 def file_hash(path: Path) -> str:
@@ -43,3 +50,58 @@ def business_key(document: ExtractedDocument) -> str | None:
         normalise_number(document.document_number),
         document.document_type,
     ])
+
+
+@dataclass(frozen=True)
+class RegistryEntry:
+    """One document that was saved to the CSV."""
+
+    message_id: str
+    source_filename: str
+    file_sha256: str
+    business_key: str | None
+    processed_at: datetime
+
+
+def _to_row(entry: RegistryEntry) -> dict[str, str]:
+    """Turn an entry into text for the file. A missing business key is saved as an empty cell."""
+    return {
+        "message_id": entry.message_id,
+        "source_filename": entry.source_filename,
+        "file_sha256": entry.file_sha256,
+        "business_key": entry.business_key or "",
+        "processed_at": entry.processed_at.isoformat(),
+    }
+
+
+def _from_row(row: dict[str, str]) -> RegistryEntry:
+    """Turn a row of the file back into an entry."""
+    return RegistryEntry(
+        message_id=row["message_id"],
+        source_filename=row["source_filename"],
+        file_sha256=row["file_sha256"],
+        business_key=row["business_key"] or None,
+        processed_at=datetime.fromisoformat(row["processed_at"]),
+    )
+
+
+class Registry:
+    """Every document already saved to the CSV, so a second run doesn't save it again."""
+
+    def __init__(self, path: Path = REGISTRY_PATH) -> None:
+        self.path = path
+        self.entries: list[RegistryEntry] = []
+        if path.exists():  # the first run has no file yet
+            with path.open(newline="", encoding="utf-8") as file:
+                self.entries = [_from_row(row) for row in csv.DictReader(file)]
+
+    def add(self, entry: RegistryEntry) -> None:
+        """Remember a saved document. It goes into the file straight away, so a crash can't lose it."""
+        is_new_file = not self.path.exists()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(file, fieldnames=REGISTRY_COLUMNS)
+            if is_new_file:
+                writer.writeheader()
+            writer.writerow(_to_row(entry))
+        self.entries.append(entry)

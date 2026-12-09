@@ -1,11 +1,20 @@
 """Tests for the duplicate check in invoicebot.dedupe."""
 
 import json
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from invoicebot.dedupe import business_key, file_hash, normalise_name, normalise_number
+from invoicebot.dedupe import (
+    Registry,
+    RegistryEntry,
+    business_key,
+    file_hash,
+    normalise_name,
+    normalise_number,
+)
 from invoicebot.models import ExtractedDocument
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -140,3 +149,63 @@ def test_no_key_for_a_po_without_a_buyer(po: dict) -> None:
     po["client_name"] = None
 
     assert key(po) is None
+
+
+@pytest.fixture
+def registry_path(tmp_path: Path) -> Path:
+    """Where the registry goes, inside folders that don't exist yet."""
+    return tmp_path / "data" / "state" / "processed_registry.csv"
+
+
+@pytest.fixture
+def entry() -> RegistryEntry:
+    """Sample 1, saved on an earlier run."""
+    return RegistryEntry(
+        message_id="email-1",
+        source_filename="sample_01_invoice_layout_a.pdf",
+        file_sha256="a" * 64,
+        business_key="capefreightcarriers|inv20261|INVOICE",
+        processed_at=datetime(2026, 12, 9, 10, 30, tzinfo=UTC),
+    )
+
+
+def test_new_registry_is_empty_and_makes_no_file(registry_path: Path) -> None:
+    assert Registry(registry_path).entries == []
+    assert not registry_path.exists()
+
+
+def test_added_entry_is_remembered_straight_away(registry_path: Path, entry: RegistryEntry) -> None:
+    registry = Registry(registry_path)
+    registry.add(entry)
+
+    assert registry.entries == [entry]
+
+
+def test_added_entry_is_still_there_on_the_next_run(registry_path: Path, entry: RegistryEntry) -> None:
+    Registry(registry_path).add(entry)
+
+    assert Registry(registry_path).entries == [entry]
+
+
+def test_each_run_adds_to_the_file(registry_path: Path, entry: RegistryEntry) -> None:
+    second = replace(entry, message_id="email-2", source_filename="sample_02_invoice_layout_b.pdf")
+    Registry(registry_path).add(entry)
+    Registry(registry_path).add(second)
+
+    assert Registry(registry_path).entries == [entry, second]
+
+
+def test_file_has_one_header_and_one_row_per_document(registry_path: Path, entry: RegistryEntry) -> None:
+    Registry(registry_path).add(entry)
+    Registry(registry_path).add(replace(entry, message_id="email-2"))
+
+    lines = registry_path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "message_id,source_filename,file_sha256,business_key,processed_at"
+    assert len(lines) == 3
+
+
+def test_missing_business_key_comes_back_as_none(registry_path: Path, entry: RegistryEntry) -> None:
+    keyless = replace(entry, business_key=None)  # like a PO with no buyer printed
+    Registry(registry_path).add(keyless)
+
+    assert Registry(registry_path).entries == [keyless]
