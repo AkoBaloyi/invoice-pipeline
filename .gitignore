@@ -8,3 +8,8 @@ logs/
 __pycache__/
 *.pyc
 .pytest_cache/
+# Gemini extraction cache
+data/extraction_cache/
+
+# Generated extraction results
+data/gemini_extraction_results.json

@@ -1,14 +1,17 @@
+
 from __future__ import annotations
 
 import csv
+import random
 from pathlib import Path
+
+from PIL import Image
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
-from PIL import Image
 
 
 # ---------------------------------------------------------------------
@@ -111,8 +114,6 @@ COLS = [
 def make_lines(n: int, seed: int) -> list[dict]:
     """Create reproducible synthetic invoice line items."""
 
-    import random
-
     rng = random.Random(seed)
 
     catalogue = [
@@ -133,11 +134,14 @@ def make_lines(n: int, seed: int) -> list[dict]:
     rows = []
 
     for i in range(n):
-        description, code, unit, base_price = catalogue[i % len(catalogue)]
+        description, code, unit, base_price = catalogue[
+            i % len(catalogue)
+        ]
 
         quantity = rng.randint(1, 3)
         unit_price = round(
-            base_price * rng.uniform(0.9, 1.1), 2
+            base_price * rng.uniform(0.9, 1.1),
+            2,
         )
 
         line_total = round(quantity * unit_price, 2)
@@ -161,11 +165,11 @@ def sums(lines: list[dict]) -> tuple[float, float, float]:
     """Calculate subtotal, VAT and grand total."""
 
     subtotal = round(
-        sum(item["line_total"] for item in lines), 2
+        sum(item["line_total"] for item in lines),
+        2,
     )
 
     tax_total = round(subtotal * TAX_RATE / 100, 2)
-
     grand_total = round(subtotal + tax_total, 2)
 
     return subtotal, tax_total, grand_total
@@ -192,7 +196,9 @@ def build_document(
         "document_number": f"INV-2026-{number:05d}",
         "po_number": po_number,
         "document_date": DOCUMENT_DATE,
-        "due_date": DUE_DATE if document_type == "INVOICE" else "",
+        "due_date": (
+            DUE_DATE if document_type == "INVOICE" else ""
+        ),
         "supplier_name": supplier[0],
         "supplier_address": supplier[1],
         "supplier_tax_id": supplier[2],
@@ -241,35 +247,51 @@ def draw_header(
     pdf.setFont("Helvetica", 9)
 
     pdf.drawString(
-        18 * mm, height - 64 * mm,
-        "Document number: " + number
+        18 * mm,
+        height - 64 * mm,
+        "Document number: " + number,
     )
 
     pdf.drawString(
-        18 * mm, height - 71 * mm,
-        "Document date: " + DOCUMENT_DATE
+        18 * mm,
+        height - 71 * mm,
+        "Document date: " + DOCUMENT_DATE,
+    )
+
+    # Due dates are printed on invoices only.
+    if title.startswith("TAX INVOICE"):
+        pdf.drawString(
+            18 * mm,
+            height - 78 * mm,
+            "Due date: " + DUE_DATE,
+        )
+
+    pdf.drawString(
+        18 * mm,
+        height - 85 * mm,
+        "Bill to: " + CLIENT[0],
     )
 
     pdf.drawString(
-        18 * mm, height - 78 * mm,
-        "Bill to: " + CLIENT[0]
-    )
-
-    pdf.drawString(
-        18 * mm, height - 85 * mm,
-        "Client address: " + CLIENT[1]
+        18 * mm,
+        height - 92 * mm,
+        "Client address: " + CLIENT[1],
     )
 
     if po:
         pdf.drawString(
-            18 * mm, height - 92 * mm,
-            "Customer PO reference: " + po
+            18 * mm,
+            height - 99 * mm,
+            "Customer PO reference: " + po,
         )
 
     if shipment_ref:
+        shipment_y = 106 if po else 99
+
         pdf.drawString(
-            18 * mm, height - 99 * mm,
-            "Shipment reference: " + shipment_ref
+            18 * mm,
+            height - shipment_y * mm,
+            "Shipment reference: " + shipment_ref,
         )
 
 
@@ -277,10 +299,22 @@ def draw_table(pdf, lines, layout=0, y=None):
     """Draw line items using one of four invoice layouts."""
 
     headings = [
-        ["Line", "Code", "Description", "Qty", "Unit", "Unit price", "Line total"],
-        ["No.", "Stock code", "Details", "Units", "UOM", "Rate", "Amount"],
-        ["Item", "Code", "Service description", "Pcs", "Unit", "Price", "Net"],
-        ["Line", "SKU", "Description", "Qty", "Measure", "Unit price", "Line total"],
+        [
+            "Line", "Code", "Description", "Qty",
+            "Unit", "Unit price", "Line total",
+        ],
+        [
+            "No.", "Stock code", "Details", "Units",
+            "UOM", "Rate", "Amount",
+        ],
+        [
+            "Item", "Code", "Service description", "Pcs",
+            "Unit", "Price", "Net",
+        ],
+        [
+            "Line", "SKU", "Description", "Qty",
+            "Measure", "Unit price", "Line total",
+        ],
     ][layout]
 
     data = [headings]
@@ -335,7 +369,7 @@ def draw_table(pdf, lines, layout=0, y=None):
 
     _, table_height = table.wrapOn(pdf, *A4)
 
-    table_y = y if y is not None else A4[1] - 105 * mm
+    table_y = y if y is not None else A4[1] - 112 * mm
 
     table.drawOn(
         pdf,
@@ -352,20 +386,23 @@ def draw_totals(pdf, lines):
     pdf.setFont("Helvetica", 9)
 
     pdf.drawRightString(
-        178 * mm, 48 * mm,
-        f"Subtotal: ZAR {subtotal:,.2f}"
+        178 * mm,
+        48 * mm,
+        f"Subtotal: ZAR {subtotal:,.2f}",
     )
 
     pdf.drawRightString(
-        178 * mm, 40 * mm,
-        f"VAT (15%): ZAR {tax_total:,.2f}"
+        178 * mm,
+        40 * mm,
+        f"VAT (15%): ZAR {tax_total:,.2f}",
     )
 
     pdf.setFont("Helvetica-Bold", 10)
 
     pdf.drawRightString(
-        178 * mm, 31 * mm,
-        f"TOTAL: ZAR {grand_total:,.2f}"
+        178 * mm,
+        31 * mm,
+        f"TOTAL: ZAR {grand_total:,.2f}",
     )
 
 
@@ -388,7 +425,11 @@ def create_invoice(
     number = f"INV-2026-{no:05d}"
     shipment_ref = SHIPMENT_REFERENCES[no]
 
-    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf = canvas.Canvas(
+        str(path),
+        pagesize=A4,
+        invariant=True,
+    )
 
     draw_header(
         pdf,
@@ -401,19 +442,22 @@ def create_invoice(
     )
 
     if n <= 10:
+        table_y = (119 if po else 112) * mm
+
         draw_table(
             pdf,
             lines,
             layout,
-            y=A4[1] - (112 if po else 105) * mm,
+            y=A4[1] - table_y,
         )
 
         draw_totals(pdf, lines)
 
         pdf.setFont("Helvetica-Oblique", 8)
         pdf.drawString(
-            18 * mm, 18 * mm,
-            "Synthetic test document"
+            18 * mm,
+            18 * mm,
+            "Synthetic test document",
         )
 
         pdf.save()
@@ -461,7 +505,11 @@ def create_po(path, no):
     number = f"PO-2026-{no:05d}"
     shipment_ref = SHIPMENT_REFERENCES[no]
 
-    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf = canvas.Canvas(
+        str(path),
+        pagesize=A4,
+        invariant=True,
+    )
 
     draw_header(
         pdf,
@@ -471,13 +519,19 @@ def create_po(path, no):
         shipment_ref=shipment_ref,
     )
 
-    draw_table(pdf, lines)
+    draw_table(
+        pdf,
+        lines,
+        y=A4[1] - 112 * mm,
+    )
+
     draw_totals(pdf, lines)
 
     pdf.setFont("Helvetica", 9)
     pdf.drawString(
-        18 * mm, 25 * mm,
-        "Please supply the goods/services listed."
+        18 * mm,
+        25 * mm,
+        "Please supply the goods/services listed.",
     )
 
     pdf.save()
@@ -485,27 +539,69 @@ def create_po(path, no):
     return supplier, lines, number
 
 
+def add_deterministic_noise(
+    image: Image.Image,
+    seed: int = 6,
+    strength: int = 8,
+) -> Image.Image:
+    """Add subtle, reproducible grayscale noise to a scanned page."""
+
+    image = image.convert("RGB")
+    rng = random.Random(seed)
+
+    noise = Image.new("L", image.size)
+
+    noise_values = [
+        rng.randint(128 - strength, 128 + strength)
+        for _ in range(image.width * image.height)
+    ]
+
+    noise.putdata(noise_values)
+
+    noise_rgb = noise.convert("RGB")
+
+    noisy_image = Image.blend(
+        image,
+        noise_rgb,
+        alpha=0.035,
+    )
+
+    noise.close()
+    noise_rgb.close()
+
+    return noisy_image
+
+
 def scanned_pdf(source, target):
     """Convert an invoice into a raster-only scanned-style PDF."""
 
     from pdf2image import convert_from_path
 
-    pdf = canvas.Canvas(str(target), pagesize=A4)
+    pdf = canvas.Canvas(
+        str(target),
+        pagesize=A4,
+        invariant=True,
+    )
 
     pages = convert_from_path(
         str(source),
         dpi=150,
     )
 
-    for page in pages:
-        page = page.convert("RGB").rotate(
+    for page_number, page in enumerate(pages):
+        rotated = page.convert("RGB").rotate(
             0.6,
             resample=Image.Resampling.BICUBIC,
             fillcolor="white",
         )
 
+        noisy = add_deterministic_noise(
+            rotated,
+            seed=6 + page_number,
+        )
+
         pdf.drawImage(
-            ImageReader(page),
+            ImageReader(noisy),
             0,
             0,
             width=A4[0],
@@ -513,7 +609,10 @@ def scanned_pdf(source, target):
         )
 
         pdf.showPage()
+
         page.close()
+        rotated.close()
+        noisy.close()
 
     pdf.save()
 
@@ -560,8 +659,14 @@ def write_rows(
                 "quantity": line["quantity"],
                 "unit_of_measure": line["unit_of_measure"],
                 "unit_price": f'{line["unit_price"]:.2f}',
-                "line_discount": f'{line["line_discount"]:.2f}',
+
+                # No discount is printed on the PDF.
+                # Blank means the document does not state a value.
+                "line_discount": "",
+
+                # The invoice states a uniform VAT rate of 15%.
                 "line_tax_rate": f'{line["line_tax_rate"]:.2f}',
+
                 "line_total": f'{line["line_total"]:.2f}',
             })
 
