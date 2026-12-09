@@ -39,6 +39,7 @@ def main():
     print("\nChecking Gmail labels...")
     labels = gmail.get_or_create_labels()
     print(f"Labels available: {list(labels.keys())}")
+    print(f"Labels available: {labels}")
 
     # STEP 3: Retrieve unread emails that match the configured query.
     print("\nRetrieving unread emails...")
@@ -46,8 +47,53 @@ def main():
 
     print(f"\nFound {len(emails)} unread emails.\n")
 
+
+    # STEP 4: Test automatic label application to a specific test email.
+    print("\nTesting Gmail label application...")
+
+    test_subject = "GMAIL LABEL TEST - NEEDS REVIEW"
+
+    # Find the dedicated test email.
+    test_email = next(
+        (
+            email for email in emails
+            if gmail.get_email_subject(email) == test_subject
+        ),
+        None
+    )
+
+    if test_email is None:
+        print("Test email not found. Check that it is unread.")
+    else:
+        print("Test email found!")
+        print(f"Selected email ID: {test_email['id']}")
+        # Get the email ID and the NeedsReview label ID.
+        message_id = test_email["id"]
+        label_id = labels["needs_review"]
+
+        # Apply the label without marking the email as read.
+        gmail.apply_label(
+            message_id=message_id,
+            label_id=label_id,
+            mark_as_read=False
+        )
+
+        # Retrieve the updated email from Gmail.
+        updated_email = gmail.service.users().messages().get(
+            userId="me",
+            id=message_id,
+            format="minimal"
+        ).execute()
+
+        # Confirm that Gmail attached the label.
+        if label_id in updated_email.get("labelIds", []):
+            print("SUCCESS: NeedsReview label was applied!")
+        else:
+            print("FAILED: NeedsReview label was not attached.")
+
+
     
-    # STEP 4: Display emails, identify PDF attachments and download them.
+    # STEP 5: Display emails, identify PDF attachments and download them.
     for email in emails:
 
         message_id = email["id"]

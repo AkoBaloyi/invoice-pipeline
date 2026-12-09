@@ -38,6 +38,7 @@ class GmailClient:
     # Authenticate the application using OAuth 2.0.
     # Reuse an existing token where possible, refresh expired credentials,
     # or request permission through a browser when necessary.
+    
     def authenticate(self):
 
         credentials = None
@@ -46,37 +47,48 @@ class GmailClient:
             credentials = Credentials.from_authorized_user_file(
                 str(TOKEN_FILE),
                 GMAIL_SCOPES
-            )
+         )
 
         if credentials and credentials.expired and credentials.refresh_token:
-            credentials.refresh(Request())
+            try:
+                 credentials.refresh(Request())
+
+            except Exception as error:
+                logger.warning(
+                  "Token refresh failed. Starting new authentication: %s",
+                        error
+            )
+                credentials = None
 
         if not credentials or not credentials.valid:
 
             if not CREDENTIALS_FILE.exists():
                 raise FileNotFoundError(
-                    "credentials.json was not found in the project root."
+                 "credentials.json was not found in the project root."
                 )
 
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(CREDENTIALS_FILE),
                 GMAIL_SCOPES
-            )
+        )
 
             credentials = flow.run_local_server(port=0)
 
-            TOKEN_FILE.write_text(credentials.to_json())
+        # Save the refreshed or newly authorised credentials.
+        TOKEN_FILE.write_text(credentials.to_json())
 
-        # Build the Gmail API service using the authenticated credentials.
         self.service = build(
             "gmail",
             "v1",
             credentials=credentials
-        )
+    )
 
         logger.info("Gmail authentication successful.")
 
         return self.service
+
+
+
 
     # RETRIEVE UNREAD EMAILS
     # Search the inbox using the configured query and retrieve

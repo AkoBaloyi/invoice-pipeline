@@ -19,12 +19,13 @@ GMAIL_USER = "me"  # "me" tells the gmail API to use the Auth acc
 # EMAIL SEARCH FILTER:
 # Retrieve unread emails while excluding emails that already have
 # one of the pipeline's outcome labels.
+
 UNREAD_EMAIL_QUERY = (
     "is:unread "
-    "-label:InvoiceBot-Processed "
-    "-label:InvoiceBot-NoPDF "
-    "-label:InvoiceBot-NeedsReview "
-    "-label:InvoiceBot-Duplicate"
+    "-label:InvoiceBot/Processed "
+    "-label:InvoiceBot/NoPDF "
+    "-label:InvoiceBot/NeedsReview "
+    "-label:InvoiceBot/Duplicate"
 )
 
 # GMAIL OUTCOME LABELS: These labels help identify the pipeline outcome of each email. 
