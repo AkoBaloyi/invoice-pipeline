@@ -13,3 +13,5 @@ data/extraction_cache/
 
 # Generated extraction results
 data/gemini_extraction_results.json
+.DS_Store
+data/gmail_test_downloads/
