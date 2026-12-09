@@ -1,15 +1,30 @@
+# Python virtual environment
 .venv/
+venv/
+
+# Environment variables and credentials
 .env
 credentials.json
 token.json
-output/
-data/state/
-logs/
-__pycache__/
-*.pyc
-.pytest_cache/
-# Gemini extraction cache
-data/extraction_cache/
 
-# Generated extraction results
+# Python cache and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Generated application output
+output/
+logs/
+data/state/
+data/gmail_test_downloads/
+
+# Gemini extraction cache and generated results
+data/extraction_cache/
 data/gemini_extraction_results.json
+
+# Operating system files
+.DS_Store
+Thumbs.db

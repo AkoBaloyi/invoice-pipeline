@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import hashlib
@@ -218,9 +217,12 @@ def _create_cache_key(
 
 def _load_cached_extraction(
     cache_file: Path,
-) -> dict[str, Any] | None:
+) -> ExtractedDocument | None:
     """
     Load a cached extraction and validate it again.
+
+    Returns the Pydantic model directly rather than converting
+    it into a dictionary.
 
     Invalid or unreadable cache entries are ignored so that
     a fresh extraction can be generated.
@@ -250,7 +252,7 @@ def _load_cached_extraction(
         cache_file.stem,
     )
 
-    return validated.model_dump(mode="python")
+    return validated
 
 
 def extract_invoice_data(
@@ -259,7 +261,7 @@ def extract_invoice_data(
     *,
     cache_dir: str | Path = "data/extraction_cache",
     model_name: str | None = None,
-) -> dict[str, Any]:
+) -> ExtractedDocument:
     """
     Extract structured invoice data using Gemini.
 
@@ -268,12 +270,14 @@ def extract_invoice_data(
 
     Successfully validated responses are cached to avoid
     unnecessary API calls.
+
+    Returns:
+        ExtractedDocument: A validated Pydantic model.
     """
 
     if not text or not text.strip():
         raise ValueError("Document text is empty.")
 
-    # Load the agreed Pydantic JSON schema.
     schema = ExtractedDocument.model_json_schema()
 
     schema_text = json.dumps(
@@ -282,7 +286,6 @@ def extract_invoice_data(
         ensure_ascii=False,
     )
 
-    # Resolve the Gemini model.
     model = (
         model_name
         or os.getenv(
@@ -291,14 +294,11 @@ def extract_invoice_data(
         )
     )
 
-    # Create the cache location.
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
 
-    # Hash the PDF and extracted text.
     source_hash = _hash_source(text, pdf_path)
 
-    # Create a version-aware cache key.
     cache_key = _create_cache_key(
         source_hash,
         model,
@@ -307,13 +307,11 @@ def extract_invoice_data(
 
     cache_file = cache / f"{cache_key}.json"
 
-    # Check whether a validated extraction already exists.
     cached_result = _load_cached_extraction(cache_file)
 
     if cached_result is not None:
         return cached_result
 
-    # Retrieve the Gemini API key.
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
@@ -321,7 +319,6 @@ def extract_invoice_data(
             "Set GEMINI_API_KEY in your local .env file."
         )
 
-    # Import the Gemini SDK.
     try:
         from google import genai
         from google.genai import types
@@ -331,11 +328,8 @@ def extract_invoice_data(
             "Install the Gemini SDK: pip install google-genai"
         ) from exc
 
-    # Initialise Gemini.
     client = genai.Client(api_key=api_key)
 
-    # Include the Pydantic schema in the prompt.
-    # The document text is clearly separated as untrusted input.
     full_prompt = (
         PROMPT
         + "\n\nJSON SCHEMA:\n"
@@ -350,7 +344,6 @@ def extract_invoice_data(
         model,
     )
 
-    # Request structured JSON from Gemini.
     response = client.models.generate_content(
         model=model,
         contents=full_prompt,
@@ -367,8 +360,6 @@ def extract_invoice_data(
             "Gemini returned an empty response."
         )
 
-    # Validate raw JSON directly using Pydantic.
-    # Do not call json.loads() before this step.
     try:
         validated = ExtractedDocument.model_validate_json(
             reply_text
@@ -380,19 +371,15 @@ def extract_invoice_data(
         )
         raise
 
-    # Convert the validated model back to JSON.
-    # This ensures the cache contains a clean, validated response.
     validated_json = validated.model_dump_json(
         indent=2,
     )
 
-    # Cache only successfully validated responses.
     cache_file.write_text(
         validated_json,
         encoding="utf-8",
     )
 
-    # Log token usage when available.
     usage = getattr(response, "usage_metadata", None)
 
     if usage:
@@ -407,4 +394,4 @@ def extract_invoice_data(
         source_hash,
     )
 
-    return validated.model_dump(mode="python")
+    return validated
