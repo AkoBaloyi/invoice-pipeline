@@ -1,11 +1,19 @@
 """Find documents the pipeline has already processed."""
 
+import hashlib
 import re
+from pathlib import Path
 
 from invoicebot.models import DocumentType, ExtractedDocument
 
 # Legal words that don't help tell companies apart. The brief names Ltd, Pty and Inc.
 LEGAL_SUFFIXES = frozenset({"ltd", "limited", "pty", "inc"})
+
+
+def file_hash(path: Path) -> str:
+    """Layer 2 of the duplicate check: the SHA-256 fingerprint of the PDF's bytes."""
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def _words(text: str) -> list[str]:

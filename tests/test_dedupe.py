@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from invoicebot.dedupe import business_key, normalise_name, normalise_number
+from invoicebot.dedupe import business_key, file_hash, normalise_name, normalise_number
 from invoicebot.models import ExtractedDocument
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -26,6 +26,32 @@ def po(invoice: dict) -> dict:
 def key(data: dict) -> str | None:
     """Check the data against the model first, as the pipeline will, then build its key."""
     return business_key(ExtractedDocument.model_validate_json(json.dumps(data)))
+
+
+def test_file_hash_is_the_sha256_of_the_bytes(tmp_path: Path) -> None:
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"abc")
+
+    # The published SHA-256 answer for "abc"
+    assert file_hash(pdf) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+def test_a_renamed_copy_has_the_same_hash(tmp_path: Path) -> None:
+    original = tmp_path / "invoice.pdf"
+    copy = tmp_path / "Fwd invoice (1).pdf"  # like sample 9, sent again under another name
+    original.write_bytes(b"%PDF-1.4 the same bytes")
+    copy.write_bytes(b"%PDF-1.4 the same bytes")
+
+    assert file_hash(copy) == file_hash(original)
+
+
+def test_one_changed_byte_gives_a_different_hash(tmp_path: Path) -> None:
+    original = tmp_path / "invoice.pdf"
+    changed = tmp_path / "invoice_v2.pdf"
+    original.write_bytes(b"%PDF-1.4 total 100")
+    changed.write_bytes(b"%PDF-1.4 total 101")
+
+    assert file_hash(changed) != file_hash(original)
 
 
 @pytest.mark.parametrize(
