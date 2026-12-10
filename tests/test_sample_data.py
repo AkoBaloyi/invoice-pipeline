@@ -2,15 +2,19 @@
 
 import csv
 import hashlib
+import importlib.util
 import json
 from collections import defaultdict
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pdfplumber
 import pytest
 
+from invoicebot import dedupe
 from invoicebot.models import ExtractedDocument
+from invoicebot.validator import reasons_for_review
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "sample_data"
@@ -67,8 +71,8 @@ def sha256(name: str) -> str:
     return hashlib.sha256((SAMPLES / name).read_bytes()).hexdigest()
 
 
-def pdf_text(name: str) -> str:
-    with pdfplumber.open(SAMPLES / name) as pdf:
+def pdf_text(name: str, folder: Path = SAMPLES) -> str:
+    with pdfplumber.open(folder / name) as pdf:
         return "\n".join(page.extract_text() or "" for page in pdf.pages)
 
 
@@ -201,3 +205,58 @@ def test_euro_invoice_prints_comma_decimals() -> None:
 
     assert "TOTAL: EUR 3.515,05" in text
     assert ANSWER_KEY[EURO_INVOICE][0]["grand_total"] == "3515.05"
+
+
+# Fixed dates, so the tests below give the same answer on any day.
+TODAY = date(2026, 12, 10)
+SAVED_AT = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+
+
+def test_every_sample_lands_where_the_routing_file_says(tmp_path: Path) -> None:
+    """Run the samples through the real duplicate check and validator, in order, like the pipeline will."""
+    registry = dedupe.Registry(tmp_path / "processed_registry.csv")
+    landed = {}
+    for sample_file in sorted(ROUTING):  # sample 1 comes before its copies, 9 and 10
+        document = ExtractedDocument.model_validate_json(to_ai_json(ANSWER_KEY[sample_file]))
+        fingerprint = dedupe.file_hash(SAMPLES / sample_file)
+        key = dedupe.business_key(document)
+        # The email check needs real emails, so it's left to main.py's tests.
+        found = registry.match_file(fingerprint) or registry.match_business_key(key)
+        if found:
+            landed[sample_file] = ("DUPLICATE", "", str(found.layer), found.original.source_filename)
+            continue
+        reasons = reasons_for_review(document, TODAY)
+        if reasons:
+            landed[sample_file] = ("NEEDS_REVIEW", ";".join(reasons), "", "")
+            continue
+        registry.add(dedupe.RegistryEntry("email", "1", sample_file, fingerprint, key, SAVED_AT))
+        landed[sample_file] = ("PROCESSED", "", "", "")
+
+    assert landed == {
+        name: (route["expected_result"], route["reason_code"], route["duplicate_layer"], route["duplicate_of"])
+        for name, route in ROUTING.items()
+    }
+
+
+def load_generator():
+    """Load scripts/generate_sample_invoices.py, which isn't part of the invoicebot package."""
+    path = ROOT / "scripts" / "generate_sample_invoices.py"
+    spec = importlib.util.spec_from_file_location("generate_sample_invoices", path)
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    return generator
+
+
+def test_regenerating_the_samples_changes_nothing(tmp_path: Path) -> None:
+    generator = load_generator()
+    generator.OUT = tmp_path  # write to a temporary folder, not sample_data
+    generator.EXPECTED_DIR = tmp_path
+
+    generator.generate_all_samples()
+
+    new_key = (tmp_path / "expected_outcomes_role_b.csv").read_text(encoding="utf-8")
+    assert new_key == (EXPECTED / "expected_outcomes_role_b.csv").read_text(encoding="utf-8")
+    assert sorted(path.name for path in tmp_path.glob("*.pdf")) == sorted(ANSWER_KEY)
+    # The text, not the bytes, because ReportLab can write different bytes on another computer.
+    for sample_file in sorted(ANSWER_KEY):
+        assert pdf_text(sample_file, tmp_path) == pdf_text(sample_file), sample_file
