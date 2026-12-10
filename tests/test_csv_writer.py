@@ -1,15 +1,17 @@
 """Tests for the output files in invoicebot.csv_writer."""
 
+import csv
 import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from invoicebot.csv_writer import build_rows, make_record_id
+from invoicebot.csv_writer import INVOICE_LINES_PATH, build_rows, make_record_id, write_invoice_lines
 from invoicebot.dedupe import RegistryEntry, business_key
 from invoicebot.models import ExtractedDocument, ExtractionMethod, InvoiceLineRow
 
@@ -121,3 +123,85 @@ def test_a_document_missing_csv_details_cannot_become_rows(invoice: dict) -> Non
 
     with pytest.raises(ValidationError):
         rows_for(invoice)
+
+
+@pytest.fixture
+def lines_path(tmp_path: Path) -> Path:
+    """Where the CSV goes, inside a folder that doesn't exist yet."""
+    return tmp_path / "output" / "invoice_lines.csv"
+
+
+def read_lines(path: Path) -> list[dict[str, str]]:
+    """The CSV's rows, the way the next run will read them."""
+    with path.open(newline="", encoding="utf-8") as file:
+        return list(csv.DictReader(file))
+
+
+def test_csv_is_in_the_project_output_folder() -> None:
+    project_folder = Path(__file__).resolve().parents[1]
+
+    assert INVOICE_LINES_PATH == project_folder / "output" / "invoice_lines.csv"
+
+
+def test_first_run_writes_the_header_and_every_row(invoice: dict, lines_path: Path) -> None:
+    added = write_invoice_lines(rows_for(invoice), lines_path)
+
+    lines = lines_path.read_text(encoding="utf-8").splitlines()
+    assert added == 2
+    assert lines[0] == ",".join(InvoiceLineRow.model_fields)  # the brief's 31 columns, in order
+    assert len(lines) == 3
+
+
+def test_values_are_written_as_plain_text(invoice: dict, lines_path: Path) -> None:
+    write_invoice_lines(rows_for(invoice), lines_path)
+    first, second = read_lines(lines_path)
+
+    assert first["document_type"] == "INVOICE"
+    assert first["document_date"] == "2026-10-14"
+    assert Decimal(first["line_total"]) == Decimal("29000.00")
+    assert first["processed_at"] == "2026-12-10T09:00:00Z"
+    assert second["item_code"] == ""  # empty in the data, so an empty cell
+
+
+def test_second_run_adds_nothing_and_the_file_stays_identical(invoice: dict, lines_path: Path) -> None:
+    write_invoice_lines(rows_for(invoice), lines_path)
+    first_run = lines_path.read_bytes()
+    later = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+    again = [row.model_copy(update={"processed_at": later}) for row in rows_for(invoice)]  # read again a day later
+
+    assert write_invoice_lines(again, lines_path) == 0
+    assert lines_path.read_bytes() == first_run
+
+
+def test_a_new_document_goes_below_the_first(invoice: dict, lines_path: Path) -> None:
+    write_invoice_lines(rows_for(invoice), lines_path)
+    invoice["supplier_name"] = "Karoo Logistics Group"  # another document, like sample 11
+
+    assert write_invoice_lines(rows_for(invoice), lines_path) == 2
+    assert [row["supplier_name"] for row in read_lines(lines_path)] == [
+        "Cape Freight Carriers (Pty) Ltd",
+        "Cape Freight Carriers (Pty) Ltd",
+        "Karoo Logistics Group",
+        "Karoo Logistics Group",
+    ]
+
+
+def test_the_same_row_twice_in_one_run_is_written_once(invoice: dict, lines_path: Path) -> None:
+    rows = rows_for(invoice)
+
+    assert write_invoice_lines(rows + rows, lines_path) == 2
+    assert len(read_lines(lines_path)) == 2
+
+
+def test_an_empty_file_still_gets_a_header(invoice: dict, lines_path: Path) -> None:
+    lines_path.parent.mkdir(parents=True)
+    lines_path.write_text("", encoding="utf-8")  # like a file left behind by a crash
+
+    write_invoice_lines(rows_for(invoice), lines_path)
+
+    assert lines_path.read_text(encoding="utf-8").splitlines()[0] == ",".join(InvoiceLineRow.model_fields)
+
+
+def test_a_run_with_no_clean_documents_still_makes_the_file(lines_path: Path) -> None:
+    assert write_invoice_lines([], lines_path) == 0
+    assert lines_path.read_text(encoding="utf-8").splitlines() == [",".join(InvoiceLineRow.model_fields)]
