@@ -11,8 +11,15 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from invoicebot.csv_writer import INVOICE_LINES_PATH, build_rows, make_record_id, write_invoice_lines
-from invoicebot.dedupe import RegistryEntry, business_key
+from invoicebot.csv_writer import (
+    DUPLICATES_LOG_PATH,
+    INVOICE_LINES_PATH,
+    build_rows,
+    log_duplicate,
+    make_record_id,
+    write_invoice_lines,
+)
+from invoicebot.dedupe import Duplicate, DuplicateLayer, RegistryEntry, business_key
 from invoicebot.models import ExtractedDocument, ExtractionMethod, InvoiceLineRow
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -166,8 +173,9 @@ def test_values_are_written_as_plain_text(invoice: dict, lines_path: Path) -> No
 def test_second_run_adds_nothing_and_the_file_stays_identical(invoice: dict, lines_path: Path) -> None:
     write_invoice_lines(rows_for(invoice), lines_path)
     first_run = lines_path.read_bytes()
+    # The same invoice, read again a day later
     later = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
-    again = [row.model_copy(update={"processed_at": later}) for row in rows_for(invoice)]  # read again a day later
+    again = [row.model_copy(update={"processed_at": later}) for row in rows_for(invoice)]
 
     assert write_invoice_lines(again, lines_path) == 0
     assert lines_path.read_bytes() == first_run
@@ -205,3 +213,81 @@ def test_an_empty_file_still_gets_a_header(invoice: dict, lines_path: Path) -> N
 def test_a_run_with_no_clean_documents_still_makes_the_file(lines_path: Path) -> None:
     assert write_invoice_lines([], lines_path) == 0
     assert lines_path.read_text(encoding="utf-8").splitlines() == [",".join(InvoiceLineRow.model_fields)]
+
+
+LOGGED_AT = datetime(2026, 12, 10, 9, 5, tzinfo=UTC)
+
+
+@pytest.fixture
+def log_path(tmp_path: Path) -> Path:
+    """Where the duplicates log goes, inside a folder that doesn't exist yet."""
+    return tmp_path / "output" / "duplicates_log.csv"
+
+
+@pytest.fixture
+def copy_of_sample_1() -> Duplicate:
+    """What the registry says about sample 9: a copy of sample 1, found by the file check."""
+    original = RegistryEntry(
+        message_id="email-1",
+        part_id="1",
+        source_filename="sample_01_invoice_layout_a.pdf",
+        file_sha256="a" * 64,
+        business_key="capefreightcarriers|inv20261|INVOICE",
+        processed_at=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+    )
+    return Duplicate(DuplicateLayer.FILE_HASH, original)
+
+
+def log_sample_9(
+    duplicate: Duplicate, path: Path, part_id: str = "1", logged_at: datetime = LOGGED_AT
+) -> bool:
+    """Log sample 9 as a copy, the way main.py will."""
+    filename = "sample_09_exact_duplicate_of_01.pdf"
+    return log_duplicate(duplicate, "email-9", part_id, filename, logged_at, path)
+
+
+def test_duplicates_log_is_in_the_project_output_folder() -> None:
+    project_folder = Path(__file__).resolve().parents[1]
+
+    assert DUPLICATES_LOG_PATH == project_folder / "output" / "duplicates_log.csv"
+
+
+def test_a_copy_is_logged_with_why_and_which_original(
+    copy_of_sample_1: Duplicate, log_path: Path
+) -> None:
+    assert log_sample_9(copy_of_sample_1, log_path)
+
+    assert read_lines(log_path) == [{
+        "logged_at": "2026-12-10T09:05:00+00:00",
+        "message_id": "email-9",
+        "part_id": "1",
+        "source_filename": "sample_09_exact_duplicate_of_01.pdf",
+        "duplicate_layer": "FILE_HASH",
+        "duplicate_of": "sample_01_invoice_layout_a.pdf",
+        "duplicate_of_message_id": "email-1",
+    }]
+
+
+@pytest.mark.parametrize("layer", list(DuplicateLayer))
+def test_each_layer_is_written_by_name(
+    copy_of_sample_1: Duplicate, log_path: Path, layer: DuplicateLayer
+) -> None:
+    log_sample_9(replace(copy_of_sample_1, layer=layer), log_path)
+
+    assert read_lines(log_path)[0]["duplicate_layer"] == layer.value
+
+
+def test_the_same_copy_seen_again_is_not_logged_twice(copy_of_sample_1: Duplicate, log_path: Path) -> None:
+    log_sample_9(copy_of_sample_1, log_path)
+    first_run = log_path.read_bytes()
+    the_next_day = datetime(2026, 12, 11, 9, 5, tzinfo=UTC)
+
+    assert not log_sample_9(copy_of_sample_1, log_path, logged_at=the_next_day)
+    assert log_path.read_bytes() == first_run
+
+
+def test_another_copy_in_the_same_email_is_logged_too(copy_of_sample_1: Duplicate, log_path: Path) -> None:
+    log_sample_9(copy_of_sample_1, log_path)
+
+    assert log_sample_9(copy_of_sample_1, log_path, part_id="2")
+    assert len(read_lines(log_path)) == 2

@@ -2,15 +2,21 @@
 
 import csv
 import hashlib
+from datetime import datetime
 from pathlib import Path
 
 from invoicebot.config import PROJECT_ROOT
-from invoicebot.dedupe import RegistryEntry
+from invoicebot.dedupe import Duplicate, RegistryEntry
 from invoicebot.models import ExtractedDocument, ExtractionMethod, InvoiceLineRow
 
-# The brief's main output. output/ is in .gitignore.
+# The brief's output files. output/ is in .gitignore.
 INVOICE_LINES_PATH = PROJECT_ROOT / "output" / "invoice_lines.csv"
 INVOICE_LINES_COLUMNS = list(InvoiceLineRow.model_fields)  # the brief's 31 columns, in its order
+DUPLICATES_LOG_PATH = PROJECT_ROOT / "output" / "duplicates_log.csv"
+DUPLICATES_LOG_COLUMNS = [
+    "logged_at", "message_id", "part_id", "source_filename",
+    "duplicate_layer", "duplicate_of", "duplicate_of_message_id",
+]
 
 
 def make_record_id(business_key: str, position: int) -> str:
@@ -46,30 +52,61 @@ def build_rows(
     ]
 
 
-def _saved_record_ids(path: Path) -> set[str]:
-    """The record IDs already in the file, so they aren't written twice."""
+def _saved_keys(path: Path, key_columns: list[str]) -> set[tuple[str, ...]]:
+    """The keys of the rows already in a file, so they aren't written twice."""
     if not path.exists():
         return set()
     with path.open(newline="", encoding="utf-8") as file:
-        return {row["record_id"] for row in csv.DictReader(file)}
+        return {tuple(row[column] for column in key_columns) for row in csv.DictReader(file)}
+
+
+def _append_new_rows(
+    path: Path, columns: list[str], key_columns: list[str], rows: list[dict[str, str]]
+) -> int:
+    """Add rows to a CSV, skipping any whose key is already there. Returns how many were added."""
+    saved = _saved_keys(path, key_columns)
+    is_new_file = not path.exists() or path.stat().st_size == 0  # an empty file still needs a header
+    path.parent.mkdir(parents=True, exist_ok=True)
+    added = 0
+    with path.open("a", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=columns)
+        if is_new_file:
+            writer.writeheader()
+        for row in rows:
+            key = tuple(row[column] for column in key_columns)
+            if key in saved:
+                continue
+            writer.writerow(row)
+            saved.add(key)
+            added += 1
+    return added
 
 
 def write_invoice_lines(rows: list[InvoiceLineRow], path: Path = INVOICE_LINES_PATH) -> int:
     """Add rows to the CSV and return how many were new. A row already in the file is skipped."""
     # Skipping by record ID means a second run adds nothing, even if a crash stopped the last
     # run after its rows were written but before the registry heard about them.
-    saved = _saved_record_ids(path)
-    is_new_file = not path.exists() or path.stat().st_size == 0  # an empty file still needs a header
-    path.parent.mkdir(parents=True, exist_ok=True)
-    added = 0
-    with path.open("a", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=INVOICE_LINES_COLUMNS)
-        if is_new_file:
-            writer.writeheader()
-        for row in rows:
-            if row.record_id in saved:
-                continue
-            writer.writerow(row.model_dump(mode="json"))  # dates, amounts and types as plain text
-            saved.add(row.record_id)
-            added += 1
-    return added
+    as_text = [row.model_dump(mode="json") for row in rows]  # dates, amounts and types as plain text
+    return _append_new_rows(path, INVOICE_LINES_COLUMNS, ["record_id"], as_text)
+
+
+def log_duplicate(
+    duplicate: Duplicate,
+    message_id: str,
+    part_id: str,
+    source_filename: str,
+    logged_at: datetime,
+    path: Path = DUPLICATES_LOG_PATH,
+) -> bool:
+    """Write down a skipped copy and the original it matched. False means it was logged before."""
+    row = {
+        "logged_at": logged_at.isoformat(),
+        "message_id": message_id,
+        "part_id": part_id,
+        "source_filename": source_filename,
+        "duplicate_layer": str(duplicate.layer),
+        "duplicate_of": duplicate.original.source_filename,
+        "duplicate_of_message_id": duplicate.original.message_id,
+    }
+    # One row per attachment, so a later run that sees the same copy again doesn't add a row.
+    return _append_new_rows(path, DUPLICATES_LOG_COLUMNS, ["message_id", "part_id"], [row]) == 1
