@@ -105,6 +105,28 @@ def test_text_and_dates_are_trimmed(valid_invoice: dict) -> None:
     assert document.document_date == date(2026, 10, 14)
 
 
+@pytest.mark.parametrize("code", ["ZAR", "EUR", "USD"])
+def test_real_currency_codes_pass(valid_invoice: dict, code: str) -> None:
+    valid_invoice["currency"] = code
+
+    assert validate(valid_invoice).currency == code
+
+
+def test_currency_can_be_empty(valid_invoice: dict) -> None:
+    valid_invoice["currency"] = None
+
+    assert validate(valid_invoice).currency is None
+
+
+@pytest.mark.parametrize("rate", [0, 100])
+def test_tax_rate_limits_are_allowed(valid_invoice: dict, rate: int) -> None:
+    set_value(valid_invoice, ("lines", 0, "line_tax_rate"), rate)
+
+    document = validate(valid_invoice)
+
+    assert document.lines[0].line_tax_rate == Decimal(rate)
+
+
 @pytest.mark.parametrize(
     ("path", "bad_value"),
     [
@@ -118,6 +140,12 @@ def test_text_and_dates_are_trimmed(valid_invoice: dict) -> None:
         pytest.param(("due_date",), "2026-02-30", id="impossible-date"),
         pytest.param(("document_number",), 418, id="number-where-text-should-be"),
         pytest.param(("confidence",), 1.5, id="confidence-above-1"),
+        pytest.param(("lines", 0, "line_tax_rate"), -1, id="negative-tax-rate"),
+        pytest.param(("lines", 0, "line_tax_rate"), 150, id="tax-rate-above-100"),
+        pytest.param(("currency",), "RAND", id="currency-written-as-a-word"),
+        pytest.param(("currency",), "R", id="currency-symbol"),
+        pytest.param(("currency",), "XYZ", id="currency-made-up"),
+        pytest.param(("currency",), "zar", id="currency-lowercase"),
         pytest.param(("lines", 0, "line_number"), "1", id="number-sent-as-text"),
         pytest.param(("lines", 0, "line_number"), 0, id="line-number-zero"),
         pytest.param(("lines", 0, "description"), "   ", id="blank-description"),
@@ -177,6 +205,9 @@ def test_row_builds_from_a_validated_document(valid_invoice: dict) -> None:
         pytest.param("document_number", None, id="no-document-number"),
         pytest.param("supplier_name", None, id="no-supplier"),
         pytest.param("line_total", 29000.0, id="float-money"),
+        pytest.param("line_tax_rate", Decimal("150"), id="tax-rate-above-100"),
+        pytest.param("currency", "RAND", id="currency-not-a-code"),
+        pytest.param("currency", None, id="no-currency"),
         pytest.param("file_sha256", "abc123", id="short-hash"),
         pytest.param("processed_at", datetime(2026, 12, 1, 9, 0), id="naive-timestamp"),
     ],
@@ -184,5 +215,19 @@ def test_row_builds_from_a_validated_document(valid_invoice: dict) -> None:
 def test_bad_row_is_rejected(valid_invoice: dict, field: str, bad_value: object) -> None:
     with pytest.raises(ValidationError) as error:
         InvoiceLineRow(**row_fields(valid_invoice, {field: bad_value}))
+
+    assert [problem["loc"] for problem in error.value.errors()] == [(field,)]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["document_number", "document_date", "supplier_name", "currency", "subtotal", "tax_total", "grand_total"],
+)
+def test_document_missing_csv_details_cannot_become_a_row(valid_invoice: dict, field: str) -> None:
+    del valid_invoice[field]
+    validate(valid_invoice)  # The AI is allowed to leave this field out...
+
+    with pytest.raises(ValidationError) as error:  # ...but a CSV row can't be built without it.
+        InvoiceLineRow(**row_fields(valid_invoice))
 
     assert [problem["loc"] for problem in error.value.errors()] == [(field,)]

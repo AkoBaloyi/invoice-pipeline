@@ -6,7 +6,16 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+)
+
+from invoicebot.currencies import ISO_4217_CODES
 
 
 class DocumentType(StrEnum):
@@ -19,7 +28,7 @@ class DocumentType(StrEnum):
 
 
 class ExtractionMethod(StrEnum):
-    """How the PDF's text was read. Set by the extraction code, never by the AI."""
+    """How the PDF's text was read. Set by the extraction code."""
 
     TEXT = "TEXT"
     OCR = "OCR"
@@ -27,15 +36,11 @@ class ExtractionMethod(StrEnum):
 
 
 ISO_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
-PRINTED_AMOUNT = "Copy the amount exactly as printed on the document. Never calculate it."
+PRINTED_AMOUNT = "Copy the amount exactly as printed on the document. Don't calculate it."
 
 
 def _parse_iso_date(value: object) -> object:
-    """Turn "YYYY-MM-DD" text into a date and reject any other text.
-
-    Without this, pydantic would read text like "1760400000" as a Unix
-    timestamp and quietly turn it into a date.
-    """
+    """Turn "YYYY-MM-DD" text into a date and reject any other text."""
     if isinstance(value, str):
         text = value.strip()
         if not ISO_DATE_PATTERN.fullmatch(text):
@@ -45,6 +50,16 @@ def _parse_iso_date(value: object) -> object:
 
 
 IsoDate = Annotated[date, BeforeValidator(_parse_iso_date)]
+
+
+def _check_currency(code: str) -> str:
+    """Reject text that is not a currency code on the ISO 4217 list."""
+    if code not in ISO_4217_CODES:
+        raise ValueError(f"{code!r} is not an ISO 4217 currency code")
+    return code
+
+
+CurrencyCode = Annotated[str, AfterValidator(_check_currency)]
 
 
 class StrictModel(BaseModel):
@@ -69,17 +84,15 @@ class LineItem(StrictModel):
     line_discount: Decimal | None = None
     line_tax_rate: Decimal | None = Field(
         default=None,
+        ge=0,
+        le=100,
         description="Tax rate as a percentage, e.g. 15.0 for 15%.",
     )
     line_total: Decimal = Field(description=PRINTED_AMOUNT)
 
 
 class ExtractedDocument(StrictModel):
-    """One document as returned by the AI: the header fields and every line item.
-
-    Validate the AI's reply with ExtractedDocument.model_validate_json(reply_text).
-    Strict mode expects JSON text, so don't run json.loads() on the reply first.
-    """
+    """One document as returned by the AI: the header fields and every line item."""
 
     document_type: DocumentType = Field(
         description="Use OTHER for anything that is not an invoice, PO or credit note.",
@@ -96,16 +109,16 @@ class ExtractedDocument(StrictModel):
     due_date: IsoDate | None = None
     supplier_name: str | None = Field(
         default=None,
-        description="Whoever issued the document. For a PO, the buyer.",
+        description="The company selling the goods or services, on every type of document.",
     )
     supplier_tax_id: str | None = None
     supplier_address: str | None = None
     client_name: str | None = Field(
         default=None,
-        description="The bill-to party.",
+        description="The company buying the goods or services: the bill-to party.",
     )
     client_address: str | None = None
-    currency: str | None = Field(
+    currency: CurrencyCode | None = Field(
         default=None,
         description="Three-letter ISO 4217 code, e.g. ZAR, USD or EUR.",
     )
@@ -158,11 +171,11 @@ class InvoiceLineRow(StrictModel):
     unit_of_measure: str | None = None
     unit_price: Decimal
     line_discount: Decimal | None = None
-    line_tax_rate: Decimal | None = None
+    line_tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     line_total: Decimal
 
     # Document totals and references
-    currency: str
+    currency: CurrencyCode
     subtotal: Decimal
     tax_total: Decimal
     grand_total: Decimal

@@ -143,7 +143,8 @@ def test_totals_add_up_unless_the_sample_is_meant_to_fail(sample_file: str) -> N
     )
 
     for row in rows:  # Rule 3: quantity x unit price - discount = line total.
-        expected = Decimal(row["quantity"]) * Decimal(row["unit_price"]) - Decimal(row["line_discount"])
+        discount = Decimal(row["line_discount"] or 0)  # blank when no discount is printed
+        expected = Decimal(row["quantity"]) * Decimal(row["unit_price"]) - discount
         assert abs(expected - Decimal(row["line_total"])) <= TOLERANCE
 
     # Rule 4: the line totals add up to the subtotal.
