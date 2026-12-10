@@ -17,6 +17,11 @@ DUPLICATES_LOG_COLUMNS = [
     "logged_at", "message_id", "part_id", "source_filename",
     "duplicate_layer", "duplicate_of", "duplicate_of_message_id",
 ]
+REVIEW_QUEUE_PATH = PROJECT_ROOT / "output" / "review_queue.csv"
+REVIEW_QUEUE_COLUMNS = [
+    "logged_at", "message_id", "part_id", "source_filename",
+    "reason_codes", "document_type", "document_number", "supplier_name",
+]
 
 
 def make_record_id(business_key: str, position: int) -> str:
@@ -110,3 +115,34 @@ def log_duplicate(
     }
     # One row per attachment, so a later run that sees the same copy again doesn't add a row.
     return _append_new_rows(path, DUPLICATES_LOG_COLUMNS, ["message_id", "part_id"], [row]) == 1
+
+
+def queue_for_review(
+    reasons: list[str],
+    message_id: str,
+    part_id: str,
+    source_filename: str,
+    logged_at: datetime,
+    document: ExtractedDocument | None = None,
+    path: Path = REVIEW_QUEUE_PATH,
+) -> bool:
+    """Add an attachment a person needs to check, with every reason. False means it was queued before."""
+    if not reasons:
+        raise ValueError("An attachment only goes to the review queue with at least one reason.")
+    # What the AI read, to help a person find the document. Empty if the PDF couldn't be read.
+    details = {"document_type": "", "document_number": "", "supplier_name": ""}
+    if document is not None:
+        details = {
+            "document_type": str(document.document_type),
+            "document_number": document.document_number or "",
+            "supplier_name": document.supplier_name or "",
+        }
+    row = {
+        "logged_at": logged_at.isoformat(),
+        "message_id": message_id,
+        "part_id": part_id,
+        "source_filename": source_filename,
+        "reason_codes": ";".join(reasons),  # in the validator's order, e.g. "MISSING_SUPPLIER;INVALID_DATE"
+        **details,
+    }
+    return _append_new_rows(path, REVIEW_QUEUE_COLUMNS, ["message_id", "part_id"], [row]) == 1

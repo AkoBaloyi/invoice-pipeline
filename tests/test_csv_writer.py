@@ -4,7 +4,7 @@ import csv
 import json
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,13 +14,16 @@ from pydantic import ValidationError
 from invoicebot.csv_writer import (
     DUPLICATES_LOG_PATH,
     INVOICE_LINES_PATH,
+    REVIEW_QUEUE_PATH,
     build_rows,
     log_duplicate,
     make_record_id,
+    queue_for_review,
     write_invoice_lines,
 )
 from invoicebot.dedupe import Duplicate, DuplicateLayer, RegistryEntry, business_key
 from invoicebot.models import ExtractedDocument, ExtractionMethod, InvoiceLineRow
+from invoicebot.validator import ReasonCode, reasons_for_review
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -291,3 +294,81 @@ def test_another_copy_in_the_same_email_is_logged_too(copy_of_sample_1: Duplicat
 
     assert log_sample_9(copy_of_sample_1, log_path, part_id="2")
     assert len(read_lines(log_path)) == 2
+
+
+@pytest.fixture
+def queue_path(tmp_path: Path) -> Path:
+    """Where the review queue goes, inside a folder that doesn't exist yet."""
+    return tmp_path / "output" / "review_queue.csv"
+
+
+def queue_sample_14(
+    reasons: list[str],
+    path: Path,
+    document: ExtractedDocument | None = None,
+    part_id: str = "1",
+    logged_at: datetime = LOGGED_AT,
+) -> bool:
+    """Send sample 14 to the review queue, the way main.py will."""
+    filename = "sample_14_wrong_total.pdf"
+    return queue_for_review(reasons, "email-14", part_id, filename, logged_at, document, path)
+
+
+def test_review_queue_is_in_the_project_output_folder() -> None:
+    project_folder = Path(__file__).resolve().parents[1]
+
+    assert REVIEW_QUEUE_PATH == project_folder / "output" / "review_queue.csv"
+
+
+def test_a_document_is_queued_with_its_reasons_and_details(invoice: dict, queue_path: Path) -> None:
+    invoice["grand_total"] = 36310.00  # a wrong total, like sample 14
+    document = checked(invoice)
+
+    assert queue_sample_14(reasons_for_review(document, date(2026, 12, 10)), queue_path, document)
+    assert read_lines(queue_path) == [{
+        "logged_at": "2026-12-10T09:05:00+00:00",
+        "message_id": "email-14",
+        "part_id": "1",
+        "source_filename": "sample_14_wrong_total.pdf",
+        "reason_codes": "TOTAL_MISMATCH",
+        "document_type": "INVOICE",
+        "document_number": "INV-2026-00418",
+        "supplier_name": "Cape Freight Carriers (Pty) Ltd",
+    }]
+
+
+def test_every_reason_is_written_in_order(queue_path: Path) -> None:
+    queue_sample_14([ReasonCode.MISSING_SUPPLIER, ReasonCode.INVALID_DATE], queue_path)
+
+    assert read_lines(queue_path)[0]["reason_codes"] == "MISSING_SUPPLIER;INVALID_DATE"
+
+
+def test_a_pdf_that_couldnt_be_read_is_queued_without_details(queue_path: Path) -> None:
+    queue_sample_14(["OCR_FAILED"], queue_path)  # no document, because the AI never saw it
+
+    row = read_lines(queue_path)[0]
+    assert row["reason_codes"] == "OCR_FAILED"
+    assert (row["document_type"], row["document_number"], row["supplier_name"]) == ("", "", "")
+
+
+def test_the_same_attachment_seen_again_is_not_queued_twice(queue_path: Path) -> None:
+    queue_sample_14([ReasonCode.TOTAL_MISMATCH], queue_path)
+    first_run = queue_path.read_bytes()
+    the_next_day = datetime(2026, 12, 11, 9, 5, tzinfo=UTC)
+
+    assert not queue_sample_14([ReasonCode.TOTAL_MISMATCH], queue_path, logged_at=the_next_day)
+    assert queue_path.read_bytes() == first_run
+
+
+def test_another_attachment_in_the_same_email_is_queued_too(queue_path: Path) -> None:
+    queue_sample_14([ReasonCode.TOTAL_MISMATCH], queue_path)
+
+    assert queue_sample_14([ReasonCode.NOT_AN_INVOICE], queue_path, part_id="2")
+    assert len(read_lines(queue_path)) == 2
+
+
+def test_nothing_is_queued_without_a_reason(queue_path: Path) -> None:
+    with pytest.raises(ValueError, match="at least one reason"):
+        queue_sample_14([], queue_path)
+
+    assert not queue_path.exists()
