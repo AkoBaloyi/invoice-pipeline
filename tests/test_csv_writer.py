@@ -218,6 +218,23 @@ def test_a_run_with_no_clean_documents_still_makes_the_file(lines_path: Path) ->
     assert lines_path.read_text(encoding="utf-8").splitlines() == [",".join(InvoiceLineRow.model_fields)]
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        pytest.param("record_id,supplier_name,line_total", id="fewer-columns"),
+        pytest.param(",".join(reversed(InvoiceLineRow.model_fields)), id="same-columns-other-order"),
+    ],
+)
+def test_a_file_with_other_columns_is_left_alone(invoice: dict, lines_path: Path, header: str) -> None:
+    lines_path.parent.mkdir(parents=True)
+    lines_path.write_text(header + "\n", encoding="utf-8")  # like a file from an older version
+
+    with pytest.raises(ValueError, match="different columns"):
+        write_invoice_lines(rows_for(invoice), lines_path)
+
+    assert lines_path.read_text(encoding="utf-8") == header + "\n"
+
+
 LOGGED_AT = datetime(2026, 12, 10, 9, 5, tzinfo=UTC)
 
 

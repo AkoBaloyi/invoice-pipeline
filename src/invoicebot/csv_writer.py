@@ -65,12 +65,22 @@ def _saved_keys(path: Path, key_columns: list[str]) -> set[tuple[str, ...]]:
         return {tuple(row[column] for column in key_columns) for row in csv.DictReader(file)}
 
 
+def _check_header(path: Path, columns: list[str]) -> None:
+    """Stop if a file's header isn't these columns in this order, so no row lands in the wrong column."""
+    with path.open(newline="", encoding="utf-8") as file:
+        header = next(csv.reader(file), [])
+    if header != columns:
+        raise ValueError(f"{path.name} has different columns, so no rows were added to it.")
+
+
 def _append_new_rows(
     path: Path, columns: list[str], key_columns: list[str], rows: list[dict[str, str]]
 ) -> int:
     """Add rows to a CSV, skipping any whose key is already there. Returns how many were added."""
-    saved = _saved_keys(path, key_columns)
     is_new_file = not path.exists() or path.stat().st_size == 0  # an empty file still needs a header
+    if not is_new_file:
+        _check_header(path, columns)
+    saved = _saved_keys(path, key_columns)
     path.parent.mkdir(parents=True, exist_ok=True)
     added = 0
     with path.open("a", newline="", encoding="utf-8") as file:
