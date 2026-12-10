@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 
+from invoicebot.dedupe import normalise_name, normalise_number
 from invoicebot.models import DocumentType, ExtractedDocument
 
 # The brief allows amounts to differ by up to two cents, because of rounding.
@@ -16,6 +17,7 @@ class ReasonCode(StrEnum):
     NOT_AN_INVOICE = "NOT_AN_INVOICE"
     MISSING_DOCUMENT_NUMBER = "MISSING_DOCUMENT_NUMBER"
     MISSING_SUPPLIER = "MISSING_SUPPLIER"
+    MISSING_CLIENT = "MISSING_CLIENT"
     INVALID_DATE = "INVALID_DATE"
     INVALID_CURRENCY = "INVALID_CURRENCY"
     NO_LINE_ITEMS = "NO_LINE_ITEMS"
@@ -28,15 +30,23 @@ class ReasonCode(StrEnum):
 
 def check_document_number(document: ExtractedDocument) -> ReasonCode | None:
     """Rule 1: the document must have a number."""
-    if not document.document_number:
+    # Cleaned the way the duplicate check cleans it, so a number like "--/--" counts as missing.
+    if not normalise_number(document.document_number or ""):
         return ReasonCode.MISSING_DOCUMENT_NUMBER
     return None
 
 
 def check_supplier(document: ExtractedDocument) -> ReasonCode | None:
     """The supplier is needed for the duplicate check and for the CSV row."""
-    if not document.supplier_name:
+    if not normalise_name(document.supplier_name or ""):  # a name like "(Pty) Ltd" counts as missing
         return ReasonCode.MISSING_SUPPLIER
+    return None
+
+
+def check_client(document: ExtractedDocument) -> ReasonCode | None:
+    """A PO's duplicate check uses its buyer, so a PO needs one. Other documents don't."""
+    if document.document_type is DocumentType.PO and not normalise_name(document.client_name or ""):
+        return ReasonCode.MISSING_CLIENT
     return None
 
 
@@ -124,6 +134,7 @@ def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonC
     results = [
         check_document_number(document),
         check_supplier(document),
+        check_client(document),
         check_dates(document, today),
         check_currency(document),
         check_lines_present(document),

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from invoicebot.dedupe import business_key
 from invoicebot.models import ExtractedDocument
 from invoicebot.validator import ReasonCode, reasons_for_review
 
@@ -29,6 +30,7 @@ def credit_note() -> dict:
         "document_number": "CN-2026-00012",
         "document_date": "2026-11-25",
         "supplier_name": "Cape Freight Carriers (Pty) Ltd",
+        "client_name": "Highveld Retail Group",
         "currency": "ZAR",
         "subtotal": -2282.43,
         "tax_total": -342.36,
@@ -38,6 +40,12 @@ def credit_note() -> dict:
              "quantity": 1, "unit_price": -2282.43, "line_total": -2282.43},
         ],
     }
+
+
+@pytest.fixture
+def po(invoice: dict) -> dict:
+    """The good invoice turned into a PO, so its buyer is Highveld Retail Group."""
+    return invoice | {"document_type": "PO", "document_number": "PO-88231", "po_number": None}
 
 
 def reasons(data: dict) -> list[ReasonCode]:
@@ -53,14 +61,18 @@ def test_flyer_is_not_an_invoice() -> None:
     assert reasons({"document_type": "OTHER"}) == [ReasonCode.NOT_AN_INVOICE]
 
 
-@pytest.mark.parametrize("value", [None, "", "   "], ids=["null", "empty", "only-spaces"])
+@pytest.mark.parametrize(
+    "value", [None, "", "   ", "--/--"], ids=["null", "empty", "only-spaces", "only-punctuation"]
+)
 def test_document_without_a_number_needs_review(invoice: dict, value: object) -> None:
     invoice["document_number"] = value
 
     assert reasons(invoice) == [ReasonCode.MISSING_DOCUMENT_NUMBER]
 
 
-@pytest.mark.parametrize("value", [None, "", "   "], ids=["null", "empty", "only-spaces"])
+@pytest.mark.parametrize(
+    "value", [None, "", "   ", "(Pty) Ltd"], ids=["null", "empty", "only-spaces", "only-legal-words"]
+)
 def test_document_without_a_supplier_needs_review(invoice: dict, value: object) -> None:
     invoice["supplier_name"] = value
 
@@ -72,6 +84,42 @@ def test_every_problem_is_reported(invoice: dict) -> None:
     invoice["supplier_name"] = None
 
     assert reasons(invoice) == [ReasonCode.MISSING_DOCUMENT_NUMBER, ReasonCode.MISSING_SUPPLIER]
+
+
+def test_good_po_passes(po: dict) -> None:
+    assert reasons(po) == []
+
+
+@pytest.mark.parametrize("value", [None, "(Pty) Ltd"], ids=["no-buyer", "only-legal-words"])
+def test_po_without_a_buyer_needs_review(po: dict, value: str | None) -> None:
+    po["client_name"] = value
+
+    assert reasons(po) == [ReasonCode.MISSING_CLIENT]
+
+
+def test_invoice_without_a_client_passes(invoice: dict) -> None:
+    invoice["client_name"] = None  # only a PO's duplicate check uses the buyer
+
+    assert reasons(invoice) == []
+
+
+@pytest.mark.parametrize(
+    ("document_type", "field", "value"),
+    [
+        pytest.param("INVOICE", "supplier_name", "(Pty) Ltd", id="supplier-is-only-legal-words"),
+        pytest.param("INVOICE", "document_number", "--/--", id="number-is-only-punctuation"),
+        pytest.param("PO", "client_name", None, id="po-without-a-buyer"),
+    ],
+)
+def test_documents_the_duplicate_check_cant_key_never_pass(
+    invoice: dict, document_type: str, field: str, value: str | None
+) -> None:
+    invoice["document_type"] = document_type
+    invoice[field] = value
+    document = ExtractedDocument.model_validate_json(json.dumps(invoice))
+
+    assert business_key(document) is None  # so it couldn't get a record ID or be checked for copies
+    assert reasons_for_review(document, TODAY) != []
 
 
 @pytest.mark.parametrize(
