@@ -8,14 +8,18 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
+from invoicebot.config import PROJECT_ROOT
 from invoicebot.models import DocumentType, ExtractedDocument
 
 # Legal words that don't help tell companies apart. The brief names Ltd, Pty and Inc.
 LEGAL_SUFFIXES = frozenset({"ltd", "limited", "pty", "inc"})
 
-# Where the brief says to keep the registry. data/state/ is in .gitignore.
-REGISTRY_PATH = Path("data/state/processed_registry.csv")
-REGISTRY_COLUMNS = ["message_id", "source_filename", "file_sha256", "business_key", "processed_at"]
+# Where the brief says to keep the registry. It's found from the project folder, so every run
+# uses the same file, wherever it's started from. data/state/ is in .gitignore.
+REGISTRY_PATH = PROJECT_ROOT / "data" / "state" / "processed_registry.csv"
+REGISTRY_COLUMNS = [
+    "message_id", "part_id", "source_filename", "file_sha256", "business_key", "processed_at",
+]
 
 
 def file_hash(path: Path) -> str:
@@ -44,13 +48,11 @@ def business_key(document: ExtractedDocument) -> str | None:
     # The brief says two POs with the same number from the same buyer are duplicates.
     is_po = document.document_type is DocumentType.PO
     issuer = document.client_name if is_po else document.supplier_name
-    if not issuer or not document.document_number:
+    name = normalise_name(issuer or "")
+    number = normalise_number(document.document_number or "")
+    if not name or not number:  # missing, or nothing left after cleaning, like "(Pty) Ltd"
         return None
-    return "|".join([
-        normalise_name(issuer),
-        normalise_number(document.document_number),
-        document.document_type,
-    ])
+    return "|".join([name, number, document.document_type])
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,7 @@ class RegistryEntry:
     """One document that was saved to the CSV."""
 
     message_id: str
+    part_id: str  # Gmail's ID for the attachment inside its email
     source_filename: str
     file_sha256: str
     business_key: str | None
@@ -84,6 +87,7 @@ def _to_row(entry: RegistryEntry) -> dict[str, str]:
     """Turn an entry into text for the file. A missing business key is saved as an empty cell."""
     return {
         "message_id": entry.message_id,
+        "part_id": entry.part_id,
         "source_filename": entry.source_filename,
         "file_sha256": entry.file_sha256,
         "business_key": entry.business_key or "",
@@ -95,6 +99,7 @@ def _from_row(row: dict[str, str]) -> RegistryEntry:
     """Turn a row of the file back into an entry."""
     return RegistryEntry(
         message_id=row["message_id"],
+        part_id=row["part_id"],
         source_filename=row["source_filename"],
         file_sha256=row["file_sha256"],
         business_key=row["business_key"] or None,
@@ -113,7 +118,7 @@ class Registry:
                 self.entries = [_from_row(row) for row in csv.DictReader(file)]
 
     def add(self, entry: RegistryEntry) -> None:
-        """Remember a saved document. It goes into the file straight away, so a crash can't lose it."""
+        """Remember a saved document, and write it to the registry file straight away."""
         is_new_file = not self.path.exists()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", newline="", encoding="utf-8") as file:
@@ -123,10 +128,11 @@ class Registry:
             writer.writerow(_to_row(entry))
         self.entries.append(entry)
 
-    def match_email(self, message_id: str, source_filename: str) -> Duplicate | None:
-        """Layer 1: this PDF from this email. One email can carry several PDFs."""
+    def match_email(self, message_id: str, part_id: str) -> Duplicate | None:
+        """Layer 1: this attachment from this email. The part ID tells apart PDFs with the same name."""
+        # Not Gmail's attachment ID, because Gmail can give the same attachment a new one each time.
         for entry in self.entries:
-            if entry.message_id == message_id and entry.source_filename == source_filename:
+            if entry.message_id == message_id and entry.part_id == part_id:
                 return Duplicate(DuplicateLayer.MESSAGE_ID, entry)
         return None
 

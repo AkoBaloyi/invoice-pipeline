@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from invoicebot.dedupe import (
+    REGISTRY_PATH,
     Duplicate,
     DuplicateLayer,
     Registry,
@@ -154,6 +155,19 @@ def test_no_key_for_a_po_without_a_buyer(po: dict) -> None:
     assert key(po) is None
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("supplier_name", "(Pty) Ltd"),  # only legal words
+        ("document_number", "--/--"),  # only punctuation
+    ],
+)
+def test_no_key_when_nothing_is_left_after_cleaning(invoice: dict, field: str, value: str) -> None:
+    invoice[field] = value
+
+    assert key(invoice) is None
+
+
 @pytest.fixture
 def registry_path(tmp_path: Path) -> Path:
     """Where the registry goes, inside folders that don't exist yet."""
@@ -165,11 +179,18 @@ def entry() -> RegistryEntry:
     """Sample 1, saved on an earlier run."""
     return RegistryEntry(
         message_id="email-1",
+        part_id="1",
         source_filename="sample_01_invoice_layout_a.pdf",
         file_sha256="a" * 64,
         business_key="capefreightcarriers|inv20261|INVOICE",
         processed_at=datetime(2026, 12, 9, 10, 30, tzinfo=UTC),
     )
+
+
+def test_registry_is_in_the_project_folder_wherever_the_pipeline_starts() -> None:
+    project_folder = Path(__file__).resolve().parents[1]
+
+    assert REGISTRY_PATH == project_folder / "data" / "state" / "processed_registry.csv"
 
 
 def test_new_registry_is_empty_and_makes_no_file(registry_path: Path) -> None:
@@ -203,7 +224,7 @@ def test_file_has_one_header_and_one_row_per_document(registry_path: Path, entry
     Registry(registry_path).add(replace(entry, message_id="email-2"))
 
     lines = registry_path.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "message_id,source_filename,file_sha256,business_key,processed_at"
+    assert lines[0] == "message_id,part_id,source_filename,file_sha256,business_key,processed_at"
     assert len(lines) == 3
 
 
@@ -227,18 +248,19 @@ def test_layer_names_are_the_ones_the_duplicates_log_uses() -> None:
 
 
 def test_same_pdf_from_the_same_email_is_found(registry: Registry, entry: RegistryEntry) -> None:
-    found = registry.match_email("email-1", "sample_01_invoice_layout_a.pdf")
+    found = registry.match_email("email-1", "1")
 
     assert found == Duplicate(DuplicateLayer.MESSAGE_ID, entry)
 
 
 def test_another_pdf_in_the_same_email_is_new(registry: Registry) -> None:
-    assert registry.match_email("email-1", "sample_02_invoice_layout_b.pdf") is None
+    # Even if both PDFs are called invoice.pdf
+    assert registry.match_email("email-1", "2") is None
 
 
-def test_same_file_name_in_another_email_is_new(registry: Registry) -> None:
-    # Lots of suppliers call every file invoice.pdf, so the name alone proves nothing.
-    assert registry.match_email("email-2", "sample_01_invoice_layout_a.pdf") is None
+def test_same_part_in_another_email_is_new(registry: Registry) -> None:
+    # Part IDs start again in every email, so "1" on its own proves nothing.
+    assert registry.match_email("email-2", "1") is None
 
 
 def test_same_file_in_another_email_is_found(registry: Registry, entry: RegistryEntry) -> None:
