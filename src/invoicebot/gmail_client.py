@@ -118,6 +118,8 @@ class GmailClient:
 
             email_details.append(details)
 
+        logger.info("Retrieved %d unread emails.", len(email_details)) # Records how many unread emails Gmail returned
+
         return email_details
 
     # FIND PDF ATTACHMENTS
@@ -149,6 +151,8 @@ class GmailClient:
                 inspect_part(child)
 
         inspect_part(payload)
+
+        logger.info("Found %d PDF attachment(s).", len(pdf_attachments))
 
         return pdf_attachments
 
@@ -223,6 +227,7 @@ class GmailClient:
 
             if label_name in existing_labels:
                 label_ids[key] = existing_labels[label_name]
+                logger.info("Using existing Gmail label: %s", label_name)
                 continue
 
             # Create the label only when it does not already exist.
@@ -259,6 +264,9 @@ class GmailClient:
             id=message_id,
             body=request_body
         ).execute()
+
+        logger.info("Applied Gmail label successfully.")
+        
 
     # EXTRACT EMAIL SUBJECT
     # Read the subject from the email headers for identification
