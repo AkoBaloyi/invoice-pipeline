@@ -227,10 +227,6 @@ class GmailClient:
 
             if label_name in existing_labels:
                 label_ids[key] = existing_labels[label_name]
-                continue
-
-            if label_name in existing_labels:
-                label_ids[key] = existing_labels[label_name]
                 logger.info("Using existing Gmail label: %s", label_name)
                 continue
 
