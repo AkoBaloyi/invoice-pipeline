@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,6 +11,9 @@ from pathlib import Path
 
 from invoicebot.config import PROJECT_ROOT
 from invoicebot.models import DocumentType, ExtractedDocument
+
+# Moji's setup_logger() in logger.py sends these messages to logs/pipeline.log and the terminal.
+logger = logging.getLogger(__name__)
 
 # Legal words that don't help tell companies apart. The brief names Ltd, Pty and Inc.
 LEGAL_SUFFIXES = frozenset({"ltd", "limited", "pty", "inc"})
@@ -83,6 +87,12 @@ class Duplicate:
     original: RegistryEntry
 
 
+def _log_and_return(duplicate: Duplicate) -> Duplicate:
+    """Write a found copy to the pipeline log, then hand it back."""
+    logger.info("Copy of %s found by %s.", duplicate.original.source_filename, duplicate.layer)
+    return duplicate
+
+
 def _to_row(entry: RegistryEntry) -> dict[str, str]:
     """Turn an entry into text for the file. A missing business key is saved as an empty cell."""
     return {
@@ -116,10 +126,12 @@ class Registry:
         if path.exists():  # the first run has no file yet
             with path.open(newline="", encoding="utf-8") as file:
                 self.entries = [_from_row(row) for row in csv.DictReader(file)]
+        logger.info("Registry loaded with %d saved documents.", len(self.entries))
 
     def add(self, entry: RegistryEntry) -> None:
         """Remember a saved document, and write it to the registry file straight away."""
-        is_new_file = not self.path.exists()
+        # An empty file still needs a header, like one left behind by a crash.
+        is_new_file = not self.path.exists() or self.path.stat().st_size == 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=REGISTRY_COLUMNS)
@@ -127,20 +139,21 @@ class Registry:
                 writer.writeheader()
             writer.writerow(_to_row(entry))
         self.entries.append(entry)
+        logger.info("Registry now remembers %s.", entry.source_filename)
 
     def match_email(self, message_id: str, part_id: str) -> Duplicate | None:
         """Layer 1: this attachment from this email. The part ID tells apart PDFs with the same name."""
         # Not Gmail's attachment ID, because Gmail can give the same attachment a new one each time.
         for entry in self.entries:
             if entry.message_id == message_id and entry.part_id == part_id:
-                return Duplicate(DuplicateLayer.MESSAGE_ID, entry)
+                return _log_and_return(Duplicate(DuplicateLayer.MESSAGE_ID, entry))
         return None
 
     def match_file(self, file_sha256: str) -> Duplicate | None:
         """Layer 2: the same file, even under another name or in another email."""
         for entry in self.entries:
             if entry.file_sha256 == file_sha256:
-                return Duplicate(DuplicateLayer.FILE_HASH, entry)
+                return _log_and_return(Duplicate(DuplicateLayer.FILE_HASH, entry))
         return None
 
     def match_business_key(self, business_key: str | None) -> Duplicate | None:
@@ -149,5 +162,5 @@ class Registry:
             return None
         for entry in self.entries:
             if entry.business_key == business_key:
-                return Duplicate(DuplicateLayer.BUSINESS_KEY, entry)
+                return _log_and_return(Duplicate(DuplicateLayer.BUSINESS_KEY, entry))
         return None

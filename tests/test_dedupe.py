@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from invoicebot.dedupe import (
+    REGISTRY_COLUMNS,
     REGISTRY_PATH,
     Duplicate,
     DuplicateLayer,
@@ -226,6 +227,16 @@ def test_file_has_one_header_and_one_row_per_document(registry_path: Path, entry
     lines = registry_path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "message_id,part_id,source_filename,file_sha256,business_key,processed_at"
     assert len(lines) == 3
+
+
+def test_an_empty_registry_file_still_gets_a_header(registry_path: Path, entry: RegistryEntry) -> None:
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text("", encoding="utf-8")  # like a file left behind by a crash
+
+    Registry(registry_path).add(entry)
+
+    assert registry_path.read_text(encoding="utf-8").splitlines()[0] == ",".join(REGISTRY_COLUMNS)
+    assert Registry(registry_path).entries == [entry]  # the next run still remembers it
 
 
 def test_missing_business_key_comes_back_as_none(registry_path: Path, entry: RegistryEntry) -> None:
