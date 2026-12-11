@@ -129,7 +129,7 @@ def main() -> None:
                     gmail.apply_label(
                         message_id,
                         label_ids["no_pdf"],
-                        mark_as_read=True,
+                        mark_as_read=False,
                     )
 
                 # Move to the next email.
@@ -339,20 +339,22 @@ def main() -> None:
 
                     # Only save invoice rows and update the registry
                     # during a normal run.
+                                        # Only save invoice rows and update the registry
+                    # during a normal run.
                     if not dry_run:
-                        rows_added = write_invoice_lines(rows)
-
-                        if rows_added == 0:
+                        if not rows:
                             raise RuntimeError(
-                                f"No invoice rows were added for {filename}. "
-                                "The document was not added to the registry."
+                                f"No invoice rows were generated for {filename}."
                             )
 
-                        # Update the registry only after successful CSV output.
+                        rows_added = write_invoice_lines(rows)
+
+                        # Update the registry after the CSV writer completes.
+                        # This also handles rows that were already saved previously.
                         registry.add(entry)
 
                         logger.info(
-                            "Successfully processed and saved %s (%s invoice rows).",
+                            "Successfully processed and saved %s (%s new invoice rows).",
                             filename,
                             rows_added,
                         )

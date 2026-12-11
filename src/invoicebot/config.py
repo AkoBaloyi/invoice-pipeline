@@ -38,4 +38,4 @@ LABELS = {
 
 # PIPELINE SETTINGS
 # Maximum number of unread emails processed in one run.
-MAX_EMAILS_PER_RUN = 10
+MAX_EMAILS_PER_RUN = 50
