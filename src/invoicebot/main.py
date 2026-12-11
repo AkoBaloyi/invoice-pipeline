@@ -94,6 +94,12 @@ def main() -> None:
 
         # Load the duplicate registry once.
         registry = Registry()
+
+        # Track items processed during this run, including dry runs.
+        seen_email_parts = set()
+        seen_file_hashes = set()
+        seen_business_keys = set()
+
         logger.info(
             "Loaded duplicate registry with %d entries.",
             len(registry.entries),
@@ -124,7 +130,7 @@ def main() -> None:
                     subject,
                 )
 
-                # Only label and mark the email as read during a normal run.
+                # Keep emails without PDFs unread.
                 if not dry_run:
                     gmail.apply_label(
                         message_id,
@@ -132,7 +138,6 @@ def main() -> None:
                         mark_as_read=False,
                     )
 
-                # Move to the next email.
                 continue
 
             logger.info(
@@ -146,10 +151,13 @@ def main() -> None:
 
             for attachment in attachments:
                 filename = attachment["filename"]
+
+                # Use the Gmail part ID where available.
+                # Fall back to the filename if it is unavailable.
                 part_id = str(
                     attachment.get("part_id")
-                    or attachment.get("attachment_id")
                     or filename
+                    or attachment.get("attachment_id")
                 )
 
                 logger.info(
@@ -159,22 +167,16 @@ def main() -> None:
 
                 try:
                     # Check whether this email attachment was processed before.
-                    duplicate = registry.match_email(message_id, part_id)
+                    existing_entry = registry.match_email(message_id, part_id)
+                    email_part = (message_id, part_id)
 
-                    if duplicate:
-                        # Only write duplicate records during a normal run.
-                        if not dry_run:
-                            log_duplicate(
-                                duplicate,
-                                message_id,
-                                part_id,
-                                filename,
-                                datetime.now(timezone.utc),
-                            )
+                    if existing_entry or email_part in seen_email_parts:
+                        # Treat an already processed attachment as processed,
+                        # not as a new duplicate.
+                        attachment_results.append("processed")
 
-                        attachment_results.append("duplicate")
                         logger.info(
-                            "Previously processed attachment: %s",
+                            "Attachment was already processed: %s",
                             filename,
                         )
                         continue
@@ -190,7 +192,14 @@ def main() -> None:
                     pdf_sha256 = file_hash(pdf_path)
 
                     # Check whether the same PDF was received previously.
-                    duplicate = registry.match_file(pdf_sha256)
+                    duplicate = (
+                        registry.match_file(pdf_sha256)
+                        or (
+                            pdf_sha256
+                            if pdf_sha256 in seen_file_hashes
+                            else None
+                        )
+                    )
 
                     if duplicate:
                         # Only write duplicate records during a normal run.
@@ -291,7 +300,14 @@ def main() -> None:
                         )
                         continue
 
-                    duplicate = registry.match_business_key(document_key)
+                    duplicate = (
+                        registry.match_business_key(document_key)
+                        or (
+                            document_key
+                            if document_key in seen_business_keys
+                            else None
+                        )
+                    )
 
                     if duplicate:
                         # Only write duplicate records during a normal run.
@@ -329,7 +345,6 @@ def main() -> None:
                         processed_at=processed_at,
                     )
 
-
                     # Build the invoice line rows.
                     rows = build_rows(
                         document,
@@ -337,9 +352,7 @@ def main() -> None:
                         extraction_method,
                     )
 
-                    # Only save invoice rows and update the registry
-                    # during a normal run.
-                                        # Only save invoice rows and update the registry
+                    # Save invoice rows and update the registry only
                     # during a normal run.
                     if not dry_run:
                         if not rows:
@@ -364,6 +377,12 @@ def main() -> None:
                             filename,
                         )
 
+                    # Remember successful processing during this run,
+                    # including when dry-run is enabled.
+                    seen_email_parts.add((message_id, part_id))
+                    seen_file_hashes.add(pdf_sha256)
+                    seen_business_keys.add(document_key)
+
                     attachment_results.append("processed")
 
                 except Exception:
@@ -371,6 +390,22 @@ def main() -> None:
                         "Failed to process attachment: %s",
                         filename,
                     )
+
+                    # Record unexpected processing failures for manual review.
+                    if not dry_run:
+                        try:
+                            queue_for_review(
+                                ["EXTRACTION_FAILED"],
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Could not save the review record for: %s",
+                                filename,
+                            )
 
                     attachment_results.append("review")
 
