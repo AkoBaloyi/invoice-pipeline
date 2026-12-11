@@ -130,7 +130,8 @@ class Registry:
 
     def add(self, entry: RegistryEntry) -> None:
         """Remember a saved document, and write it to the registry file straight away."""
-        is_new_file = not self.path.exists()
+        # An empty file still needs a header, like one left behind by a crash.
+        is_new_file = not self.path.exists() or self.path.stat().st_size == 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=REGISTRY_COLUMNS)
