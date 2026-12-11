@@ -35,3 +35,7 @@ LABELS = {
     "no_pdf": "InvoiceBot/NoPDF",
     "needs_review": "InvoiceBot/NeedsReview",
 }
+
+# PIPELINE SETTINGS
+# Maximum number of unread emails processed in one run.
+MAX_EMAILS_PER_RUN = 10

@@ -1,11 +1,415 @@
-"""Application entry point. Sprint 1 will add Gmail orchestration here."""
+
+"""Application entry point for the InvoiceBot pipeline."""
+
+import argparse
+from datetime import date, datetime, timezone
+
+from invoicebot.config import PROJECT_ROOT, MAX_EMAILS_PER_RUN
 from invoicebot.logger import setup_logger
+from invoicebot.gmail_client import GmailClient
+from invoicebot.dedupe import (
+    Registry,
+    RegistryEntry,
+    file_hash,
+    business_key,
+)
+from invoicebot.pdf_reader import extract_text_from_pdf
+from invoicebot.ai_extractor import extract_invoice_data
+from invoicebot.validator import reasons_for_review
+from invoicebot.models import ExtractionMethod
+from invoicebot.csv_writer import (
+    build_rows,
+    write_invoice_lines,
+    log_duplicate,
+    queue_for_review,
+)
+
+
+DOWNLOAD_DIR = PROJECT_ROOT / "data" / "attachments"
+
+
+def parse_arguments():
+    """Read and validate command-line options."""
+
+    parser = argparse.ArgumentParser(
+        description="Run the InvoiceBot processing pipeline."
+    )
+
+    # Dry-run allows testing without saving output records
+    # or making changes to Gmail.
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Process emails without saving outputs or modifying Gmail.",
+    )
+
+    # Limit controls how many unread emails are processed in one run.
+    # The default maximum is configured in config.py.
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=MAX_EMAILS_PER_RUN,
+        help=f"Maximum number of emails to process (default: {MAX_EMAILS_PER_RUN}).",
+    )
+
+    args = parser.parse_args()
+
+    # Prevent invalid limits.
+    if args.limit < 1:
+        parser.error("--limit must be at least 1.")
+
+    return args
 
 
 def main() -> None:
-    logger = setup_logger()
 
-    logger.info("InvoiceBot setup is ready.")
+    # Read the command-line options.
+    args = parse_arguments()
+    dry_run = args.dry_run
+
+    # Initialise central logging.
+    logger = setup_logger()
+    logger.info("Starting InvoiceBot.")
+
+    if dry_run:
+        logger.info(
+            "DRY RUN enabled. Output records and Gmail changes will be skipped."
+        )
+
+    try:
+        # Connect to Gmail.
+        gmail = GmailClient()
+        gmail.authenticate()
+        logger.info("Gmail connection established.")
+
+        # Skip Gmail label setup during a dry run because no labels
+        # will be created or applied.
+        if dry_run:
+            label_ids = {}
+            logger.info("DRY RUN: Skipping Gmail label setup.")
+        else:
+            # Retrieve or create the Gmail outcome labels.
+            label_ids = gmail.get_or_create_labels()
+            logger.info("Gmail labels are ready.")
+
+        # Load the duplicate registry once.
+        registry = Registry()
+        logger.info(
+            "Loaded duplicate registry with %d entries.",
+            len(registry.entries),
+        )
+
+        # Retrieve unread emails, respecting both the command-line limit
+        # and the maximum allowed limit configured in config.py.
+        emails = gmail.get_unread_emails(
+            max_results=min(args.limit, MAX_EMAILS_PER_RUN)
+        )
+
+        logger.info("Found %d unread emails.", len(emails))
+
+        # Inspect and process each email.
+        for email in emails:
+            message_id = email.get("id")
+            subject = gmail.get_email_subject(email)
+            payload = email.get("payload", {})
+
+            logger.info("Checking email: %s", subject)
+            logger.info("Email ID: %s", message_id)
+
+            attachments = gmail.find_pdf_attachments(payload)
+
+            if not attachments:
+                logger.info(
+                    "No PDF attachments found for email: %s",
+                    subject,
+                )
+
+                # Only label and mark the email as read during a normal run.
+                if not dry_run:
+                    gmail.apply_label(
+                        message_id,
+                        label_ids["no_pdf"],
+                        mark_as_read=True,
+                    )
+
+                # Move to the next email.
+                continue
+
+            logger.info(
+                "Found %d PDF attachment(s) in email: %s",
+                len(attachments),
+                subject,
+            )
+
+            # Track the outcome of every PDF in this email.
+            attachment_results = []
+
+            for attachment in attachments:
+                filename = attachment["filename"]
+                part_id = str(
+                    attachment.get("part_id")
+                    or attachment.get("attachment_id")
+                    or filename
+                )
+
+                logger.info(
+                    "PDF attachment identified: %s",
+                    filename,
+                )
+
+                try:
+                    # Check whether this email attachment was processed before.
+                    duplicate = registry.match_email(message_id, part_id)
+
+                    if duplicate:
+                        # Only write duplicate records during a normal run.
+                        if not dry_run:
+                            log_duplicate(
+                                duplicate,
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                            )
+
+                        attachment_results.append("duplicate")
+                        logger.info(
+                            "Previously processed attachment: %s",
+                            filename,
+                        )
+                        continue
+
+                    # Download the PDF attachment.
+                    pdf_path = gmail.download_attachment(
+                        message_id,
+                        attachment,
+                        DOWNLOAD_DIR,
+                    )
+
+                    # Calculate the PDF's SHA-256 hash.
+                    pdf_sha256 = file_hash(pdf_path)
+
+                    # Check whether the same PDF was received previously.
+                    duplicate = registry.match_file(pdf_sha256)
+
+                    if duplicate:
+                        # Only write duplicate records during a normal run.
+                        if not dry_run:
+                            log_duplicate(
+                                duplicate,
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                            )
+
+                        attachment_results.append("duplicate")
+                        logger.info(
+                            "Duplicate PDF detected: %s",
+                            filename,
+                        )
+                        continue
+
+                    # Extract text from the PDF, using OCR where necessary.
+                    pdf_result = extract_text_from_pdf(
+                        pdf_path,
+                        use_ocr=True,
+                    )
+
+                    extracted_text = pdf_result.get("text", "")
+
+                    if not extracted_text.strip():
+                        # Only save the review record during a normal run.
+                        if not dry_run:
+                            queue_for_review(
+                                ["PDF_TEXT_EMPTY"],
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                            )
+
+                        attachment_results.append("review")
+                        logger.warning(
+                            "No text could be extracted: %s",
+                            filename,
+                        )
+                        continue
+
+                    # Extract structured invoice information using AI.
+                    document = extract_invoice_data(
+                        extracted_text,
+                        pdf_path=pdf_path,
+                    )
+
+                    logger.info(
+                        "AI extraction completed for: %s",
+                        filename,
+                    )
+
+                    # Validate the extracted document.
+                    reasons = reasons_for_review(document, date.today())
+
+                    if reasons:
+                        # Only save the review record during a normal run.
+                        if not dry_run:
+                            queue_for_review(
+                                [reason.value for reason in reasons],
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                                document=document,
+                            )
+
+                        attachment_results.append("review")
+                        logger.warning(
+                            "Document requires manual review: %s",
+                            filename,
+                        )
+                        continue
+
+                    # Generate the business key and check for duplicates.
+                    document_key = business_key(document)
+
+                    if document_key is None:
+                        # Only save the review record during a normal run.
+                        if not dry_run:
+                            queue_for_review(
+                                ["MISSING_BUSINESS_KEY"],
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                                document=document,
+                            )
+
+                        attachment_results.append("review")
+                        logger.warning(
+                            "Could not generate a business key: %s",
+                            filename,
+                        )
+                        continue
+
+                    duplicate = registry.match_business_key(document_key)
+
+                    if duplicate:
+                        # Only write duplicate records during a normal run.
+                        if not dry_run:
+                            log_duplicate(
+                                duplicate,
+                                message_id,
+                                part_id,
+                                filename,
+                                datetime.now(timezone.utc),
+                            )
+
+                        attachment_results.append("duplicate")
+                        logger.info(
+                            "Business-key duplicate detected: %s",
+                            filename,
+                        )
+                        continue
+
+                    # Determine the extraction method.
+                    if pdf_result.get("ocr_pages_processed"):
+                        extraction_method = ExtractionMethod.OCR_AI
+                    else:
+                        extraction_method = ExtractionMethod.TEXT
+
+                    processed_at = datetime.now(timezone.utc)
+
+                    # Prepare the registry entry.
+                    entry = RegistryEntry(
+                        message_id=message_id,
+                        part_id=part_id,
+                        source_filename=filename,
+                        file_sha256=pdf_sha256,
+                        business_key=document_key,
+                        processed_at=processed_at,
+                    )
+
+
+                    # Build the invoice line rows.
+                    rows = build_rows(
+                        document,
+                        entry,
+                        extraction_method,
+                    )
+
+                    # Only save invoice rows and update the registry
+                    # during a normal run.
+                    if not dry_run:
+                        rows_added = write_invoice_lines(rows)
+
+                        if rows_added == 0:
+                            raise RuntimeError(
+                                f"No invoice rows were added for {filename}. "
+                                "The document was not added to the registry."
+                            )
+
+                        # Update the registry only after successful CSV output.
+                        registry.add(entry)
+
+                        logger.info(
+                            "Successfully processed and saved %s (%s invoice rows).",
+                            filename,
+                            rows_added,
+                        )
+                    else:
+                        logger.info(
+                            "DRY RUN: Invoice was processed but not saved: %s",
+                            filename,
+                        )
+
+                    attachment_results.append("processed")
+
+                except Exception:
+                    logger.exception(
+                        "Failed to process attachment: %s",
+                        filename,
+                    )
+
+                    attachment_results.append("review")
+
+            # Apply one outcome label to the entire email.
+            if "review" in attachment_results:
+                outcome = "needs_review"
+
+            elif all(
+                result == "duplicate"
+                for result in attachment_results
+            ):
+                outcome = "duplicate"
+
+            else:
+                outcome = "processed"
+
+            # Only apply Gmail labels during a normal run.
+            # Emails requiring manual review must remain unread.
+            if not dry_run:
+                gmail.apply_label(
+                    message_id,
+                    label_ids[outcome],
+                    mark_as_read=(outcome != "needs_review"),
+                )
+            else:
+                logger.info(
+                    "DRY RUN: Would apply the '%s' label to this email.",
+                    outcome,
+                )
+
+            logger.info(
+                "Email processing completed: %s | Outcome: %s",
+                subject,
+                outcome,
+            )
+
+        logger.info("Email and attachment processing completed.")
+
+    except Exception:
+        logger.exception("InvoiceBot encountered an application error.")
+        raise
 
 
 if __name__ == "__main__":
