@@ -2,12 +2,16 @@
 
 import csv
 import hashlib
+import logging
 from datetime import datetime
 from pathlib import Path
 
 from invoicebot.config import PROJECT_ROOT
 from invoicebot.dedupe import Duplicate, RegistryEntry
 from invoicebot.models import ExtractedDocument, ExtractionMethod, InvoiceLineRow
+
+# Moji's setup_logger() in logger.py sends these messages to logs/pipeline.log and the terminal.
+logger = logging.getLogger(__name__)
 
 # The brief's output files. output/ is in .gitignore.
 INVOICE_LINES_PATH = PROJECT_ROOT / "output" / "invoice_lines.csv"
@@ -70,7 +74,9 @@ def _check_header(path: Path, columns: list[str]) -> None:
     with path.open(newline="", encoding="utf-8") as file:
         header = next(csv.reader(file), [])
     if header != columns:
-        raise ValueError(f"{path.name} has different columns, so no rows were added to it.")
+        message = f"{path.name} has different columns, so no rows were added to it."
+        logger.error(message)  # a person has to fix the file, so it goes in the log
+        raise ValueError(message)
 
 
 def _append_new_rows(
@@ -102,7 +108,9 @@ def write_invoice_lines(rows: list[InvoiceLineRow], path: Path = INVOICE_LINES_P
     # Skipping by record ID means a second run adds nothing, even if a crash stopped the last
     # run after its rows were written but before the registry heard about them.
     as_text = [row.model_dump(mode="json") for row in rows]  # dates, amounts and types as plain text
-    return _append_new_rows(path, INVOICE_LINES_COLUMNS, ["record_id"], as_text)
+    added = _append_new_rows(path, INVOICE_LINES_COLUMNS, ["record_id"], as_text)
+    logger.info("Added %d of %d rows to %s.", added, len(rows), path.name)
+    return added
 
 
 def log_duplicate(
@@ -124,7 +132,10 @@ def log_duplicate(
         "duplicate_of_message_id": duplicate.original.message_id,
     }
     # One row per attachment, so a later run that sees the same copy again doesn't add a row.
-    return _append_new_rows(path, DUPLICATES_LOG_COLUMNS, ["message_id", "part_id"], [row]) == 1
+    added = _append_new_rows(path, DUPLICATES_LOG_COLUMNS, ["message_id", "part_id"], [row]) == 1
+    if added:
+        logger.info("Wrote %s to %s, as a copy of %s.", source_filename, path.name, row["duplicate_of"])
+    return added
 
 
 def queue_for_review(
@@ -155,4 +166,7 @@ def queue_for_review(
         "reason_codes": ";".join(reasons),  # in the validator's order, e.g. "MISSING_SUPPLIER;INVALID_DATE"
         **details,
     }
-    return _append_new_rows(path, REVIEW_QUEUE_COLUMNS, ["message_id", "part_id"], [row]) == 1
+    added = _append_new_rows(path, REVIEW_QUEUE_COLUMNS, ["message_id", "part_id"], [row]) == 1
+    if added:
+        logger.info("Wrote %s to %s: %s.", source_filename, path.name, row["reason_codes"])
+    return added
