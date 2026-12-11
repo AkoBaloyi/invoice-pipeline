@@ -1,17 +1,30 @@
+# Python virtual environment
 .venv/
+
+# Environment variables and credentials
 .env
 credentials.json
 token.json
+
+# Generated output and runtime data
 output/
 data/state/
+data/gmail_test_downloads/
+
+# Logs
 logs/
+*.log
+
+# Python cache files
 __pycache__/
 *.pyc
 .pytest_cache/
+
 # Gemini extraction cache
 data/extraction_cache/
 
 # Generated extraction results
 data/gemini_extraction_results.json
+
+# macOS
 .DS_Store
-data/gmail_test_downloads/

@@ -7,10 +7,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from invoicebot.logger import setup_logger
 from invoicebot.ai_extractor import extract_invoice_data
 from invoicebot.pdf_reader import extract_text_from_pdf
 
 
+# Project paths
 ROOT = Path(__file__).resolve().parents[1]
 
 SAMPLE_DIR = ROOT / "sample_data"
@@ -18,9 +20,11 @@ OUTPUT_DIR = ROOT / "data"
 
 RESULTS_FILE = OUTPUT_DIR / "gemini_extraction_results.json"
 
+# Retry configuration
 MAX_ATTEMPTS = 3
 RETRY_DELAYS = [10, 20]
 
+# Synthetic PDF samples
 SAMPLES = [
     "sample_01_invoice_layout_a.pdf",
     "sample_02_invoice_layout_b.pdf",
@@ -33,12 +37,9 @@ SAMPLES = [
 ]
 
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
-)
-
-logger = logging.getLogger(__name__)
+# Configure the central InvoiceBot logger.
+# This writes logs to logs/pipeline.log and the terminal.
+logger = setup_logger()
 
 
 def combine_page_content(document: dict[str, Any]) -> str:
@@ -164,10 +165,9 @@ def load_previous_results() -> dict[str, dict[str, Any]]:
 
         return results_by_filename
 
-    except (json.JSONDecodeError, OSError) as error:
-        logger.warning(
-            "Could not load previous results: %s",
-            error,
+    except (json.JSONDecodeError, OSError):
+        logger.exception(
+            "Could not load previous extraction results."
         )
         return {}
 
@@ -192,6 +192,11 @@ def save_results(
         encoding="utf-8",
     )
 
+    logger.info(
+        "Saved extraction results to %s",
+        RESULTS_FILE,
+    )
+
 
 def main() -> int:
     """Run extraction, preserving successes and retrying failures."""
@@ -200,6 +205,10 @@ def main() -> int:
         parents=True,
         exist_ok=True,
     )
+
+    logger.info("Starting Gemini invoice extraction test.")
+    logger.info("Sample directory: %s", SAMPLE_DIR)
+    logger.info("Results file: %s", RESULTS_FILE)
 
     results_by_filename = load_previous_results()
 
@@ -210,13 +219,14 @@ def main() -> int:
     )
 
     skipped = 0
-    failed = 0
 
     print("\nGEMINI INVOICE EXTRACTION TEST")
     print("=" * 65)
 
     for filename in SAMPLES:
         print(f"\nTesting: {filename}")
+
+        logger.info("Processing sample: %s", filename)
 
         previous_result = results_by_filename.get(filename)
 
@@ -226,6 +236,12 @@ def main() -> int:
             and previous_result.get("status") == "success"
         ):
             print("SKIPPED: Successful result already exists.")
+
+            logger.info(
+                "Skipping %s because a successful result already exists.",
+                filename,
+            )
+
             skipped += 1
             continue
 
@@ -236,13 +252,17 @@ def main() -> int:
 
             print(f"FAILED: {error_message}")
 
+            logger.error(
+                "PDF file not found: %s",
+                pdf_path,
+            )
+
             results_by_filename[filename] = build_failure_result(
                 filename,
                 error_message,
             )
 
             save_results(results_by_filename)
-            failed += 1
             continue
 
         use_ocr = filename == "sample_06_scanned_invoice.pdf"
@@ -283,7 +303,6 @@ def main() -> int:
             )
 
             save_results(results_by_filename)
-            failed += 1
             continue
 
         # Retry Gemini only for temporary availability errors.
@@ -294,6 +313,13 @@ def main() -> int:
             try:
                 print(
                     f"Gemini attempt {attempt}/{MAX_ATTEMPTS}..."
+                )
+
+                logger.info(
+                    "Starting Gemini attempt %d/%d for %s.",
+                    attempt,
+                    MAX_ATTEMPTS,
+                    filename,
                 )
 
                 result = extract_invoice_data(
@@ -328,6 +354,12 @@ def main() -> int:
                         f"Retrying in {delay} seconds..."
                     )
 
+                    logger.info(
+                        "Retrying %s in %d seconds.",
+                        filename,
+                        delay,
+                    )
+
                     time.sleep(delay)
 
         if result is None:
@@ -339,6 +371,12 @@ def main() -> int:
 
             print(f"FAILED: {error_message}")
 
+            logger.error(
+                "Extraction failed for %s: %s",
+                filename,
+                error_message,
+            )
+
             results_by_filename[filename] = build_failure_result(
                 filename,
                 error_message,
@@ -347,7 +385,6 @@ def main() -> int:
             )
 
             save_results(results_by_filename)
-            failed += 1
             continue
 
         result_entry = build_success_result(
@@ -369,6 +406,12 @@ def main() -> int:
         print(f"Grand total: {result.grand_total}")
         print(f"Line items: {len(result.lines)}")
         print(f"Confidence: {result.confidence}")
+
+        logger.info(
+            "Successfully processed %s. Document number: %s",
+            filename,
+            result.document_number,
+        )
 
         # Save after each sample so progress is not lost.
         save_results(results_by_filename)
@@ -392,6 +435,17 @@ def main() -> int:
 
     print(f"Failed extractions: {final_failed}")
     print(f"Results saved to: {RESULTS_FILE}")
+
+    logger.info(
+        "Extraction test finished. Total samples: %d, "
+        "successful: %d, skipped: %d, failed: %d",
+        len(SAMPLES),
+        successful,
+        skipped,
+        final_failed,
+    )
+
+    print(f"Log file: {ROOT / 'logs' / 'pipeline.log'}")
 
     if final_failed:
         print(
