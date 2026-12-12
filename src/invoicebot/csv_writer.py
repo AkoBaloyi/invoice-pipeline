@@ -74,9 +74,8 @@ def _check_header(path: Path, columns: list[str]) -> None:
     with path.open(newline="", encoding="utf-8") as file:
         header = next(csv.reader(file), [])
     if header != columns:
-        message = f"{path.name} has different columns, so no rows were added to it."
-        logger.error(message)  # a person has to fix the file, so it goes in the log
-        raise ValueError(message)
+        # Not logged here: main.py logs every error once, when it catches it.
+        raise ValueError(f"{path.name} has different columns, so no rows were added to it.")
 
 
 def _append_new_rows(
