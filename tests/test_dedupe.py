@@ -275,6 +275,25 @@ def test_same_email_is_logged_as_already_saved_not_as_a_copy(
     assert caplog.messages == ["sample_01_invoice_layout_a.pdf was already saved from this email."]
 
 
+@pytest.mark.parametrize(
+    ("check", "value", "message"),
+    [
+        pytest.param("match_file", "a" * 64,
+                     "Copy of sample_01_invoice_layout_a.pdf found by FILE_HASH.", id="file-hash"),
+        pytest.param("match_business_key", "capefreightcarriers|inv20261|INVOICE",
+                     "Copy of sample_01_invoice_layout_a.pdf found by BUSINESS_KEY.", id="business-key"),
+    ],
+)
+def test_real_copies_are_logged_once_as_copies(
+    registry: Registry, caplog: pytest.LogCaptureFixture, check: str, value: str, message: str
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    getattr(registry, check)(value)  # e.g. registry.match_file("aaa...")
+
+    assert caplog.messages == [message]  # exactly one message, so nothing is logged twice
+
+
 def test_another_pdf_in_the_same_email_is_new(registry: Registry) -> None:
     # Even if both PDFs are called invoice.pdf
     assert registry.match_email("email-1", "2") is None
