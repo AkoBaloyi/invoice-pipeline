@@ -10,5 +10,6 @@ pandas
 python-dotenv
 anthropic
 pytest
+pytest-cov
 reportlab
 faker
