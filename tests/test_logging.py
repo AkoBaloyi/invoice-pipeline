@@ -99,16 +99,15 @@ def test_a_second_run_logs_that_nothing_was_added(tmp_path: Path, caplog: pytest
     assert caplog.messages == ["Added 0 of 2 rows to invoice_lines.csv."]
 
 
-def test_a_file_with_other_columns_is_logged_as_an_error(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_a_file_with_other_columns_is_left_for_main_to_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     path = tmp_path / "invoice_lines.csv"
     path.write_text("record_id,supplier_name\n", encoding="utf-8")  # like a file from an older version
     document = checked()
     rows = csv_writer.build_rows(document, entry_for(document), ExtractionMethod.TEXT)
     caplog.set_level(logging.INFO)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="different columns"):
         csv_writer.write_invoice_lines(rows, path)
 
-    assert caplog.record_tuples == [
-        ("invoicebot.csv_writer", logging.ERROR, "invoice_lines.csv has different columns, so no rows were added to it."),
-    ]
+    # main.py logs the error once when it catches it, so the CSV writer stays quiet.
+    assert caplog.records == []
