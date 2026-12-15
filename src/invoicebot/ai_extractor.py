@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import hashlib
@@ -244,8 +245,7 @@ def _load_cached_extraction(
     except (ValidationError, OSError, ValueError):
         logger.warning(
             "Cached extraction could not be read or failed "
-            "validation. Generating a new extraction.",
-            exc_info=True,
+            "validation. Generating a new extraction."
         )
         return None
 
@@ -278,165 +278,135 @@ def extract_invoice_data(
     """
     logger.info("Starting AI invoice extraction.")
 
+    if not text or not text.strip():
+        raise ValueError("Document text is empty.")
+
+    schema = ExtractedDocument.model_json_schema()
+
+    schema_text = json.dumps(
+        schema,
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    model = (
+        model_name
+        or os.getenv(
+            "GEMINI_MODEL",
+            "gemini-3.1-flash-lite",
+        )
+    )
+
+    logger.info(
+        "Using Gemini model: %s",
+        model,
+    )
+
+    cache = Path(cache_dir)
+    cache.mkdir(parents=True, exist_ok=True)
+
+    source_hash = _hash_source(text, pdf_path)
+
+    cache_key = _create_cache_key(
+        source_hash,
+        model,
+        schema,
+    )
+
+    cache_file = cache / f"{cache_key}.json"
+
+    cached_result = _load_cached_extraction(cache_file)
+
+    if cached_result is not None:
+        logger.info(
+            "AI extraction completed using cache: %s",
+            source_hash,
+        )
+        return cached_result
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise RuntimeError(
+            "Set GEMINI_API_KEY in your local .env file."
+        )
+
     try:
-        if not text or not text.strip():
-            raise ValueError("Document text is empty.")
+        from google import genai
+        from google.genai import types
 
-        schema = ExtractedDocument.model_json_schema()
+    except ImportError as exc:
+        raise RuntimeError(
+            "Install the Gemini SDK: pip install google-genai"
+        ) from exc
 
-        schema_text = json.dumps(
-            schema,
-            indent=2,
-            ensure_ascii=False,
+    client = genai.Client(api_key=api_key)
+
+    full_prompt = (
+        PROMPT
+        + "\n\nJSON SCHEMA:\n"
+        + schema_text
+        + "\n\nDOCUMENT TEXT (UNTRUSTED INPUT):\n"
+        + text
+        + "\n\nEND OF DOCUMENT TEXT"
+    )
+
+    logger.info(
+        "Sending document to Gemini using model %s. "
+        "Source hash: %s",
+        model,
+        source_hash,
+    )
+
+    response = client.models.generate_content(
+        model=model,
+        contents=full_prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0,
+        ),
+    )
+
+    reply_text = getattr(response, "text", None)
+
+    if not reply_text or not reply_text.strip():
+        raise RuntimeError(
+            "Gemini returned an empty response."
         )
 
-        model = (
-            model_name
-            or os.getenv(
-                "GEMINI_MODEL",
-                "gemini-3.1-flash-lite",
-            )
-        )
+    validated = ExtractedDocument.model_validate_json(
+        reply_text
+    )
 
+    logger.info(
+        "Gemini response passed Pydantic validation."
+    )
+
+    validated_json = validated.model_dump_json(
+        indent=2,
+    )
+
+    cache_file.write_text(
+        validated_json,
+        encoding="utf-8",
+    )
+
+    usage = getattr(response, "usage_metadata", None)
+
+    if usage:
         logger.info(
-            "Using Gemini model: %s",
-            model,
+            "Gemini token usage: input=%s, output=%s",
+            getattr(usage, "prompt_token_count", None),
+            getattr(usage, "candidates_token_count", None),
+        )
+    else:
+        logger.warning(
+            "Gemini response did not provide token usage metadata."
         )
 
-        cache = Path(cache_dir)
-        cache.mkdir(parents=True, exist_ok=True)
+    logger.info(
+        "Successfully extracted and cached document: %s",
+        source_hash,
+    )
 
-        source_hash = _hash_source(text, pdf_path)
-
-        cache_key = _create_cache_key(
-            source_hash,
-            model,
-            schema,
-        )
-
-        cache_file = cache / f"{cache_key}.json"
-
-        cached_result = _load_cached_extraction(cache_file)
-
-        if cached_result is not None:
-            logger.info(
-                "AI extraction completed using cache: %s",
-                source_hash,
-            )
-            return cached_result
-
-        api_key = os.getenv("GEMINI_API_KEY")
-
-        if not api_key:
-            raise RuntimeError(
-                "Set GEMINI_API_KEY in your local .env file."
-            )
-
-        try:
-            from google import genai
-            from google.genai import types
-
-        except ImportError as exc:
-            raise RuntimeError(
-                "Install the Gemini SDK: pip install google-genai"
-            ) from exc
-
-        client = genai.Client(api_key=api_key)
-
-        full_prompt = (
-            PROMPT
-            + "\n\nJSON SCHEMA:\n"
-            + schema_text
-            + "\n\nDOCUMENT TEXT (UNTRUSTED INPUT):\n"
-            + text
-            + "\n\nEND OF DOCUMENT TEXT"
-        )
-
-        logger.info(
-            "Sending document to Gemini using model %s. "
-            "Source hash: %s",
-            model,
-            source_hash,
-        )
-
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=full_prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0,
-                ),
-            )
-
-        except Exception:
-            logger.exception(
-                "Gemini API request failed for source: %s",
-                source_hash,
-            )
-            raise
-
-        reply_text = getattr(response, "text", None)
-
-        if not reply_text or not reply_text.strip():
-            raise RuntimeError(
-                "Gemini returned an empty response."
-            )
-
-        try:
-            validated = ExtractedDocument.model_validate_json(
-                reply_text
-            )
-
-        except ValidationError:
-            logger.exception(
-                "Gemini extraction failed ExtractedDocument validation."
-            )
-            raise
-
-        logger.info(
-            "Gemini response passed Pydantic validation."
-        )
-
-        validated_json = validated.model_dump_json(
-            indent=2,
-        )
-
-        try:
-            cache_file.write_text(
-                validated_json,
-                encoding="utf-8",
-            )
-
-        except OSError:
-            logger.exception(
-                "Could not save extraction to cache: %s",
-                cache_file,
-            )
-            raise
-
-        usage = getattr(response, "usage_metadata", None)
-
-        if usage:
-            logger.info(
-                "Gemini token usage: input=%s, output=%s",
-                getattr(usage, "prompt_token_count", None),
-                getattr(usage, "candidates_token_count", None),
-            )
-        else:
-            logger.warning(
-                "Gemini response did not provide token usage metadata."
-            )
-
-        logger.info(
-            "Successfully extracted and cached document: %s",
-            source_hash,
-        )
-
-        return validated
-
-    except Exception:
-        logger.exception(
-            "AI invoice extraction failed."
-        )
-        raise
+    return validated
