@@ -7,6 +7,7 @@ import base64
 import logging
 from pathlib import Path
 
+
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -21,10 +22,62 @@ from .config import (
     LABELS,
 )
 
+import httplib2
+
+from googleapiclient.errors import HttpError
+
+from tenacity import (
+    retry,
+    retry_if_exception,
+    wait_exponential,
+    stop_after_attempt,
+    before_sleep_log,
+)
 
 # LOGGING SETUP:
 # This record important events and errors during Gmail operations.
 logger = logging.getLogger(__name__)
+
+
+def is_retryable_gmail_error(error):
+    """Identify temporary Gmail API and network errors."""
+
+    if isinstance(error, HttpError):
+        status = error.resp.status
+
+        if status in (429, 500, 502, 503, 504):
+            return True
+
+        if status == 403:
+            error_message = str(error).lower()
+            return any(
+                reason in error_message
+                for reason in (
+                    "ratelimitexceeded",
+                    "userratelimitexceeded",
+                    "quotaexceeded",
+                )
+            )
+
+        return False
+
+    return isinstance(
+        error,
+        (TimeoutError, ConnectionError, OSError, httplib2.HttpLib2Error),
+    )
+
+
+@retry(
+    retry=retry_if_exception(is_retryable_gmail_error),
+    wait=wait_exponential(multiplier=5, min=5, max=10),
+    stop=stop_after_attempt(3),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+    reraise=True,
+)
+def execute_gmail_request(request):
+    """Execute a Gmail API request with temporary-error retries."""
+
+    return request.execute()
 
 
 class GmailClient:
@@ -51,13 +104,13 @@ class GmailClient:
 
         if credentials and credentials.expired and credentials.refresh_token:
             try:
-                 credentials.refresh(Request())
+                credentials.refresh(Request())
 
             except Exception as error:
                 logger.warning(
-                  "Token refresh failed. Starting new authentication: %s",
+                    "Token refresh failed. Starting new authentication: %s",
                         error
-            )
+                )
                 credentials = None
 
         if not credentials or not credentials.valid:
@@ -98,11 +151,13 @@ class GmailClient:
         if self.service is None:
             raise RuntimeError("Authenticate before retrieving emails.")
 
-        response = self.service.users().messages().list(
+        request = self.service.users().messages().list(
             userId=GMAIL_USER,
             q=UNREAD_EMAIL_QUERY,
             maxResults=max_results
-        ).execute()
+      )
+
+        response = execute_gmail_request(request)
 
         messages = response.get("messages", [])
 
@@ -110,11 +165,13 @@ class GmailClient:
 
         for message in messages:
 
-            details = self.service.users().messages().get(
+            request = self.service.users().messages().get(
                 userId=GMAIL_USER,
                 id=message["id"],
                 format="full"
-            ).execute()
+          )
+
+            details = execute_gmail_request(request)
 
             email_details.append(details)
 
@@ -165,11 +222,13 @@ class GmailClient:
 
         if not attachment_data and attachment.get("attachment_id"):
 
-            response = self.service.users().messages().attachments().get(
+            request = self.service.users().messages().attachments().get(
                 userId=GMAIL_USER,
                 messageId=message_id,
                 id=attachment["attachment_id"]
-            ).execute()
+            )
+
+            response = execute_gmail_request(request)
 
             attachment_data = response.get("data")
 
@@ -211,9 +270,10 @@ class GmailClient:
         if self.service is None:
             raise RuntimeError("Authenticate before creating labels.")
 
-        response = self.service.users().labels().list(
+        request = self.service.users().labels().list(
             userId=GMAIL_USER
-        ).execute()
+       )
+        response = execute_gmail_request(request)
 
         # Store existing label names and their Gmail IDs for reuse.
         existing_labels = {
@@ -231,14 +291,16 @@ class GmailClient:
                 continue
 
             # Create the label only when it does not already exist.
-            created_label = self.service.users().labels().create(
+            request = self.service.users().labels().create(
                 userId=GMAIL_USER,
                 body={
                     "name": label_name,
                     "labelListVisibility": "labelShow",
                     "messageListVisibility": "show",
                 }
-            ).execute()
+            )
+
+            created_label = execute_gmail_request(request)
 
             label_ids[key] = created_label["id"]
 
@@ -259,13 +321,20 @@ class GmailClient:
         if mark_as_read:
             request_body["removeLabelIds"] = ["UNREAD"]
 
-        self.service.users().messages().modify(
+        request = self.service.users().messages().modify(
             userId=GMAIL_USER,
             id=message_id,
             body=request_body
-        ).execute()
+        )
 
-        logger.info("Applied Gmail label successfully.")
+        execute_gmail_request(request)
+
+        logger.info(
+            "Applied Gmail label %s to message %s; marked_as_read=%s.",
+            label_id,
+            message_id,
+            mark_as_read,
+        )
         
 
     # EXTRACT EMAIL SUBJECT
