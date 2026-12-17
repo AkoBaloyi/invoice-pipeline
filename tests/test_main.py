@@ -22,6 +22,7 @@ def run_pipeline(
     duplicate=None,
     extracted_text="Invoice text",
     execute=True,
+    limit=5,
 ):
 
     # FAKE REGISTRY:
@@ -78,6 +79,7 @@ def run_pipeline(
             }
 
         def get_unread_emails(self, max_results):
+            self.requested_max_results = max_results
             # Simulate Gmail returning one unread email.
             return [
                 {
@@ -106,7 +108,7 @@ def run_pipeline(
     monkeypatch.setattr(
         main,
         "parse_arguments",
-        lambda: SimpleNamespace(dry_run=dry_run, limit=5),
+        lambda: SimpleNamespace(dry_run=dry_run, limit=limit),
     )
     monkeypatch.setattr(main, "setup_logger", Mock())
     monkeypatch.setattr(main, "GmailClient", lambda: gmail)
@@ -364,6 +366,151 @@ def test_csv_write_failure_sends_email_for_review(monkeypatch):
     assert registry.added == []
 
     # The email must receive NeedsReview and remain unread.
+    gmail.apply_label.assert_called_once_with(
+        "message-1",
+        "LABEL_NEEDS_REVIEW",
+        mark_as_read=False,
+    )
+# TEST 7: COMMAND-LINE LIMIT
+def test_pipeline_respects_command_line_email_limit(monkeypatch):
+    gmail, registry, write_rows = run_pipeline(
+        monkeypatch,
+        limit=3,
+        attachments=[],
+        dry_run=True,
+    )
+
+    assert gmail.requested_max_results == 3
+
+
+# TEST 8: CONFIGURED MAXIMUM EMAIL LIMIT
+def test_pipeline_respects_configured_maximum_email_limit(monkeypatch):
+    monkeypatch.setattr(main, "MAX_EMAILS_PER_RUN", 10)
+
+    gmail, registry, write_rows = run_pipeline(
+        monkeypatch,
+        limit=20,
+        attachments=[],
+        dry_run=True,
+    )
+
+    assert gmail.requested_max_results == 10
+
+# TEST 9: DEFAULT EMAIL LIMIT
+def test_default_email_limit_is_50(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["invoicebot"],
+    )
+
+    args = main.parse_arguments()
+
+    assert args.limit == 50
+    assert args.dry_run is False
+
+
+# TEST 10: MULTIPLE VALID PDF ATTACHMENTS
+# EXPECTED:
+# Both invoices should be processed separately.
+# The email should receive the Processed label.
+
+def test_email_with_two_valid_pdfs_gets_processed_label(monkeypatch):
+
+    gmail, registry, write_rows = run_pipeline(
+        monkeypatch,
+        attachments=[
+            {"filename": "invoice1.pdf", "part_id": "part-1"},
+            {"filename": "invoice2.pdf", "part_id": "part-2"},
+        ],
+        execute=False,
+    )
+
+    # Give each PDF a unique hash and business key.
+    monkeypatch.setattr(
+        main,
+        "file_hash",
+        Mock(side_effect=["a" * 64, "b" * 64]),
+    )
+    monkeypatch.setattr(
+        main,
+        "business_key",
+        Mock(side_effect=["invoice-key-1", "invoice-key-2"]),
+    )
+
+    # Run the pipeline.
+    main.main()
+
+    # Both invoices should be written.
+    assert write_rows.call_count == 2
+
+    # Both invoices should be added to the registry.
+    assert len(registry.added) == 2
+
+    # The email should receive one Processed label.
+    gmail.apply_label.assert_called_once_with(
+        "message-1",
+        "LABEL_PROCESSED",
+        mark_as_read=True,
+    )
+
+# TEST 11: MULTIPLE ATTACHMENTS WITH MIXED OUTCOMES
+# EXPECTED:
+# One invoice is processed successfully.
+# The other PDF requires manual review.
+# The entire email receives NeedsReview and remains unread.
+
+def test_email_with_valid_and_unreadable_pdfs_gets_review_label(monkeypatch):
+
+    gmail, registry, write_rows = run_pipeline(
+        monkeypatch,
+        attachments=[
+            {"filename": "valid_invoice.pdf", "part_id": "part-1"},
+            {"filename": "unreadable_invoice.pdf", "part_id": "part-2"},
+        ],
+        execute=False,
+    )
+
+    gmail.download_attachment.side_effect = (
+        lambda message_id, attachment, download_dir:
+        Path(attachment["filename"])
+    )
+
+    # Give each PDF a unique hash and business key.
+    monkeypatch.setattr(
+        main,
+        "file_hash",
+        Mock(side_effect=["a" * 64, "b" * 64]),
+    )
+    monkeypatch.setattr(
+        main,
+        "business_key",
+        Mock(return_value="valid-invoice-key"),
+    )
+
+    # Return valid text for the first PDF and empty text for the second.
+    monkeypatch.setattr(
+        main,
+        "extract_text_from_pdf",
+        lambda pdf_path, **kwargs: {
+            "text": (
+                "Valid invoice text"
+                if pdf_path.name == "valid_invoice.pdf"
+                else ""
+            ),
+            "ocr_pages_processed": 0,
+        },
+    )
+
+    # Run the pipeline.
+    main.main()
+
+    # Only the valid invoice should be written.
+    assert write_rows.call_count == 1
+
+    # Only the valid invoice should be added to the registry.
+    assert len(registry.added) == 1
+
+    # The entire email must receive NeedsReview and remain unread.
     gmail.apply_label.assert_called_once_with(
         "message-1",
         "LABEL_NEEDS_REVIEW",
