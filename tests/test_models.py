@@ -198,6 +198,41 @@ def test_row_builds_from_a_validated_document(valid_invoice: dict) -> None:
     assert row.line_total == Decimal("29000.00")
 
 
+def test_row_writes_amounts_like_the_brief(valid_invoice: dict) -> None:
+    written = InvoiceLineRow(**row_fields(valid_invoice)).model_dump(mode="json")
+
+    amounts = ["unit_price", "line_discount", "line_total", "subtotal", "tax_total", "grand_total"]
+    assert [written[field] for field in amounts] == [
+        "14500.00", "0.00", "29000.00", "31400.00", "4710.00", "36110.00",
+    ]
+    assert written["quantity"] == "2"  # not money, so it's written as it is
+
+
+@pytest.mark.parametrize(
+    ("amount", "written"),
+    [
+        pytest.param(Decimal("2400"), "2400.00", id="whole-number"),
+        pytest.param(Decimal("12.5"), "12.50", id="one-decimal"),
+        pytest.param(Decimal("21.345"), "21.345", id="three-decimals-not-rounded"),
+        pytest.param(Decimal("14500.000"), "14500.00", id="extra-zeros"),
+        pytest.param(Decimal("-1500.5"), "-1500.50", id="credit-note"),
+        pytest.param(Decimal("0"), "0.00", id="zero"),
+        pytest.param(Decimal("0.0000001"), "0.0000001", id="tiny-amount-not-1E-7"),
+    ],
+)
+def test_amounts_get_at_least_two_decimals(valid_invoice: dict, amount: Decimal, written: str) -> None:
+    row = InvoiceLineRow(**row_fields(valid_invoice, {"unit_price": amount}))
+
+    assert row.model_dump(mode="json")["unit_price"] == written
+    assert row.unit_price == amount  # only the text changes, never the value
+
+
+def test_a_missing_discount_stays_empty(valid_invoice: dict) -> None:
+    row = InvoiceLineRow(**row_fields(valid_invoice, {"line_discount": None}))
+
+    assert row.model_dump(mode="json")["line_discount"] is None  # an empty cell, never a made-up 0.00
+
+
 @pytest.mark.parametrize(
     ("field", "bad_value"),
     [

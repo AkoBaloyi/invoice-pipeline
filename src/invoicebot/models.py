@@ -13,6 +13,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PlainSerializer,
 )
 
 from invoicebot.currencies import ISO_4217_CODES
@@ -60,6 +61,18 @@ def _check_currency(code: str) -> str:
 
 
 CurrencyCode = Annotated[str, AfterValidator(_check_currency)]
+
+
+def _at_least_two_decimals(amount: Decimal) -> str:
+    """Write an amount like the brief's 14500.00: at least two decimals, and never rounded."""
+    amount = amount.normalize()  # drops zeros at the end, so 14500.000 becomes 14500
+    if amount.as_tuple().exponent > -2:  # fewer than two decimals left
+        amount = amount.quantize(Decimal("0.01"))  # 14500 becomes 14500.00
+    return format(amount, "f")  # plain digits, so a tiny amount is never written like 1E-7
+
+
+# An amount of money in the CSV. Only the way it's written changes, never its value.
+Money = Annotated[Decimal, PlainSerializer(_at_least_two_decimals, when_used="json")]
 
 
 class StrictModel(BaseModel):
@@ -169,16 +182,16 @@ class InvoiceLineRow(StrictModel):
     description: str = Field(min_length=1)
     quantity: Decimal
     unit_of_measure: str | None = None
-    unit_price: Decimal
-    line_discount: Decimal | None = None
+    unit_price: Money
+    line_discount: Money | None = None
     line_tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
-    line_total: Decimal
+    line_total: Money
 
     # Document totals and references
     currency: CurrencyCode
-    subtotal: Decimal
-    tax_total: Decimal
-    grand_total: Decimal
+    subtotal: Money
+    tax_total: Money
+    grand_total: Money
     shipment_ref: str | None = None
 
     # Set by the pipeline, never by the AI
