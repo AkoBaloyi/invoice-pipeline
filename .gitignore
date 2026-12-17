@@ -28,3 +28,4 @@ data/gemini_extraction_results.json
 
 # macOS
 .DS_Store
+data/
