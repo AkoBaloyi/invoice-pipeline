@@ -88,8 +88,11 @@ class Duplicate:
 
 
 def _log_and_return(duplicate: Duplicate) -> Duplicate:
-    """Write a found copy to the pipeline log, then hand it back."""
-    logger.info("Copy of %s found by %s.", duplicate.original.source_filename, duplicate.layer)
+    """Write a match to the pipeline log, then hand it back."""
+    if duplicate.layer is DuplicateLayer.MESSAGE_ID:  # main.py counts this as already processed
+        logger.info("%s was already saved from this email.", duplicate.original.source_filename)
+    else:
+        logger.info("Copy of %s found by %s.", duplicate.original.source_filename, duplicate.layer)
     return duplicate
 
 

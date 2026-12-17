@@ -1,6 +1,7 @@
 """Tests for the duplicate check in invoicebot.dedupe."""
 
 import json
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -262,6 +263,35 @@ def test_same_pdf_from_the_same_email_is_found(registry: Registry, entry: Regist
     found = registry.match_email("email-1", "1")
 
     assert found == Duplicate(DuplicateLayer.MESSAGE_ID, entry)
+
+
+def test_same_email_is_logged_as_already_saved_not_as_a_copy(
+    registry: Registry, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    registry.match_email("email-1", "1")  # main.py counts this as already processed
+
+    assert caplog.messages == ["sample_01_invoice_layout_a.pdf was already saved from this email."]
+
+
+@pytest.mark.parametrize(
+    ("check", "value", "message"),
+    [
+        pytest.param("match_file", "a" * 64,
+                     "Copy of sample_01_invoice_layout_a.pdf found by FILE_HASH.", id="file-hash"),
+        pytest.param("match_business_key", "capefreightcarriers|inv20261|INVOICE",
+                     "Copy of sample_01_invoice_layout_a.pdf found by BUSINESS_KEY.", id="business-key"),
+    ],
+)
+def test_real_copies_are_logged_once_as_copies(
+    registry: Registry, caplog: pytest.LogCaptureFixture, check: str, value: str, message: str
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    getattr(registry, check)(value)  # e.g. registry.match_file("aaa...")
+
+    assert caplog.messages == [message]  # exactly one message, so nothing is logged twice
 
 
 def test_another_pdf_in_the_same_email_is_new(registry: Registry) -> None:

@@ -1,3 +1,4 @@
+
 import logging
 import shutil
 from pathlib import Path
@@ -8,25 +9,42 @@ from pdf2image import convert_from_path
 
 logger = logging.getLogger(__name__)
 
+_tesseract_checked = False
 
-# Locate Tesseract, including its standard Windows installation location.
-tesseract_path = shutil.which("tesseract")
 
-if tesseract_path is None:
-    windows_tesseract = Path(
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-    )
+def configure_tesseract() -> None:
+    """Locate and configure Tesseract when OCR is first requested."""
+    global _tesseract_checked
 
-    if windows_tesseract.is_file():
-        tesseract_path = str(windows_tesseract)
+    if _tesseract_checked:
+        return
 
-if tesseract_path:
+    tesseract_path = shutil.which("tesseract")
+
+    if tesseract_path is None:
+        windows_tesseract = Path(
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+        )
+
+        if windows_tesseract.is_file():
+            tesseract_path = str(windows_tesseract)
+
+    if tesseract_path is None:
+        logger.warning(
+            "Tesseract executable was not found. "
+            "Install Tesseract or configure its executable path "
+            "before using OCR."
+        )
+        raise RuntimeError(
+            "Tesseract is not installed or could not be located."
+        )
+
     pytesseract.pytesseract.tesseract_cmd = tesseract_path
-    logger.info("Tesseract configured successfully: %s", tesseract_path)
-else:
-    logger.warning(
-        "Tesseract executable was not found. "
-        "OCR may fail unless Tesseract is installed and configured."
+    _tesseract_checked = True
+
+    logger.info(
+        "Tesseract configured successfully: %s",
+        tesseract_path,
     )
 
 
@@ -40,15 +58,6 @@ def extract_text_with_ocr(
     Extract text from selected PDF pages using OCR.
 
     Page numbers are 1-based.
-
-    Args:
-        pdf_path: Path to the PDF document.
-        page_numbers: Page numbers to process using OCR.
-        dpi: Resolution used when converting PDF pages to images.
-        language: Tesseract language code.
-
-    Returns:
-        A list containing each page number and its OCR text.
     """
     path = Path(pdf_path)
 
@@ -60,104 +69,77 @@ def extract_text_with_ocr(
         language,
     )
 
-    try:
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"PDF file not found: {path}"
-            )
+    if not path.is_file():
+        raise FileNotFoundError(f"PDF file not found: {path}")
 
-        if any(number < 1 for number in page_numbers):
+    if any(number < 1 for number in page_numbers):
+        raise ValueError("Page numbers must be positive integers.")
+
+    if dpi < 1:
+        raise ValueError("DPI must be a positive integer.")
+
+    if not page_numbers:
+        logger.info("No pages supplied for OCR: %s", path.name)
+        return []
+
+    # Configure Tesseract only when OCR is actually needed.
+    configure_tesseract()
+
+    results = []
+
+    for page_number in page_numbers:
+        logger.info(
+            "Converting page %d of %s to an image.",
+            page_number,
+            path.name,
+        )
+
+        images = convert_from_path(
+            path,
+            dpi=dpi,
+            first_page=page_number,
+            last_page=page_number,
+        )
+
+        if not images:
             raise ValueError(
-                "Page numbers must be positive integers."
+                f"Could not convert PDF page {page_number} to an image."
             )
 
-        if dpi < 1:
-            raise ValueError(
-                "DPI must be a positive integer."
-            )
+        logger.info(
+            "Running Tesseract OCR on page %d of %s.",
+            page_number,
+            path.name,
+        )
 
-        if not page_numbers:
+        text = pytesseract.image_to_string(
+            images[0],
+            lang=language,
+        ).strip()
+
+        results.append({
+            "page_number": page_number,
+            "text": text,
+        })
+
+        if text:
             logger.info(
-                "No pages supplied for OCR: %s",
+                "OCR completed for page %d of %s. Extracted %d characters.",
+                page_number,
                 path.name,
+                len(text),
             )
-            return []
-
-        results = []
-
-        for page_number in page_numbers:
-            logger.info(
-                "Converting page %d of %s to an image.",
+        else:
+            logger.warning(
+                "OCR completed but returned no text for page %d of %s.",
                 page_number,
                 path.name,
             )
 
-            try:
-                images = convert_from_path(
-                    path,
-                    dpi=dpi,
-                    first_page=page_number,
-                    last_page=page_number,
-                )
+    logger.info(
+        "OCR completed successfully for %s. Processed %d page(s).",
+        path.name,
+        len(results),
+    )
 
-                if not images:
-                    raise ValueError(
-                        f"Could not convert PDF page "
-                        f"{page_number} to an image."
-                    )
-
-                logger.info(
-                    "Running Tesseract OCR on page %d of %s.",
-                    page_number,
-                    path.name,
-                )
-
-                text = pytesseract.image_to_string(
-                    images[0],
-                    lang=language,
-                ).strip()
-
-                results.append({
-                    "page_number": page_number,
-                    "text": text,
-                })
-
-                if text:
-                    logger.info(
-                        "OCR completed for page %d of %s. "
-                        "Extracted %d characters.",
-                        page_number,
-                        path.name,
-                        len(text),
-                    )
-                else:
-                    logger.warning(
-                        "OCR completed but returned no text "
-                        "for page %d of %s.",
-                        page_number,
-                        path.name,
-                    )
-
-            except Exception:
-                logger.exception(
-                    "OCR failed for page %d of %s.",
-                    page_number,
-                    path.name,
-                )
-                raise
-
-        logger.info(
-            "OCR completed successfully for %s. "
-            "Processed %d page(s).",
-            path.name,
-            len(results),
-        )
-
-        return results
-
-    except Exception:
-        logger.exception(
-            "OCR extraction failed for PDF: %s",
-            path.name,
-        )
-        raise
+    return results

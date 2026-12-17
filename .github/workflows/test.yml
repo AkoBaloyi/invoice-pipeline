@@ -19,4 +19,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y poppler-utils tesseract-ocr
-      - run: pytest
+      - name: Run tests and measure coverage
+        run: pytest --cov=invoicebot
+      - name: Check coverage is at least 70% on validator, dedupe and csv_writer
+        run: |
+          coverage report --include="*/invoicebot/validator.py" --show-missing --fail-under=70
+          coverage report --include="*/invoicebot/dedupe.py" --show-missing --fail-under=70
+          coverage report --include="*/invoicebot/csv_writer.py" --show-missing --fail-under=70
