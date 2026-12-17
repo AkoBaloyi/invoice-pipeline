@@ -73,7 +73,7 @@ def build_success_result(
         "filename": filename,
         "status": "success",
         "extraction_method": (
-            "ocr" if document.get("ocr_pages_processed", 0) > 0 else "text"
+            "ocr" if document.get("ocr_pages_processed") else "text"
         ),
         "page_count": document.get("page_count"),
         "document_type": extracted_data.get("document_type"),
@@ -100,7 +100,7 @@ def build_failure_result(
         "status": "failed",
         "extraction_method": (
             "ocr"
-            if document and document.get("ocr_pages_processed", 0) > 0
+            if document and document.get("ocr_pages_processed")
             else "text"
         ),
         "page_count": document.get("page_count") if document else None,
@@ -240,6 +240,7 @@ def main() -> int:
                 extracted_document = extract_invoice_data(
                     combined_text,
                     pdf_path=pdf_path,
+                    cache_dir=ROOT / "data" / "extraction_cache",
                 )
 
                 results[filename] = build_success_result(
