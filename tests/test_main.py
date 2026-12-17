@@ -1,6 +1,8 @@
 
 """Tests for the InvoiceBot application orchestration in main.py."""
 
+import pytest
+
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -19,6 +21,7 @@ def run_pipeline(
     dry_run=False,
     duplicate=None,
     extracted_text="Invoice text",
+    execute=True,
 ):
 
     # FAKE REGISTRY:
@@ -167,7 +170,8 @@ def run_pipeline(
 
     # RUN THE PIPELINE:
     # Execute the actual main.py function using the mocked dependencies.
-    main.main()
+    if execute:
+          main.main()
 
     # Return the mocks so each test can check what happened.
     return gmail, registry, write_rows
@@ -327,3 +331,41 @@ def test_dry_run_does_not_apply_gmail_labels_or_write_records(monkeypatch):
 
     # The permanent registry should not be updated.
     assert registry.added == []
+
+
+# TEST 6: CSV WRITE FAILURE
+# EXPECTED:
+# If writing invoice records to the CSV fails, the attachment
+# should be sent for manual review. The registry must not update,
+# and the email must remain unread.
+def test_csv_write_failure_sends_email_for_review(monkeypatch):
+
+    gmail, registry, write_rows = run_pipeline(
+        monkeypatch,
+        attachments=[
+            {
+                "filename": "invoice.pdf",
+                "part_id": "part-1",
+            }
+        ],
+        execute=False,
+    )
+
+    # Simulate a CSV writing failure.
+    write_rows.side_effect = OSError("CSV write failed")
+
+    # Run the pipeline. main.py should catch the failure.
+    main.main()
+
+    # Confirm that the CSV writer was called.
+    write_rows.assert_called_once()
+
+    # The registry must not be updated.
+    assert registry.added == []
+
+    # The email must receive NeedsReview and remain unread.
+    gmail.apply_label.assert_called_once_with(
+        "message-1",
+        "LABEL_NEEDS_REVIEW",
+        mark_as_read=False,
+    )
