@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import csv
 import random
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from PIL import Image
@@ -75,6 +77,10 @@ SHIPMENT_REFERENCES = {
     6: "SHP-2026-006",
     7: "SHP-2026-007",
     8: "SHP-2026-008",
+    11: "SHP-2026-011",
+    12: "SHP-2026-001",  # the credit note is for sample 1's shipment
+    14: "SHP-2026-014",
+    15: "SHP-2026-015",
 }
 
 COLS = [
@@ -168,7 +174,10 @@ def make_lines(n: int, seed: int) -> list[dict]:
     return rows
 
 
-def sums(lines: list[dict]) -> tuple[float, float, float]:
+def sums(
+    lines: list[dict],
+    tax_rate: float = TAX_RATE,
+) -> tuple[float, float, float]:
     """Calculate subtotal, VAT and grand total for PDF generation."""
 
     subtotal = round(
@@ -177,7 +186,7 @@ def sums(lines: list[dict]) -> tuple[float, float, float]:
     )
 
     tax_total = round(
-        subtotal * TAX_RATE / 100,
+        subtotal * tax_rate / 100,
         2,
     )
 
@@ -195,6 +204,10 @@ def build_document(
     supplier: tuple,
     lines: list[dict],
     po_number: str | None = None,
+    *,
+    document_number: str | None = None,
+    currency: str = CURRENCY,
+    tax_rate: float = TAX_RATE,
 ) -> dict:
     """Build reusable structured document data."""
 
@@ -203,11 +216,11 @@ def build_document(
             f"Unsupported document type: {document_type}"
         )
 
-    subtotal, tax_total, grand_total = sums(lines)
+    subtotal, tax_total, grand_total = sums(lines, tax_rate)
 
     return {
         "document_type": document_type,
-        "document_number": f"INV-2026-{number:05d}",
+        "document_number": document_number or f"INV-2026-{number:05d}",
         "po_number": po_number,
         "document_date": DOCUMENT_DATE,
         "due_date": (
@@ -218,7 +231,7 @@ def build_document(
         "supplier_tax_id": supplier[2],
         "client_name": CLIENT[0],
         "client_address": CLIENT[1],
-        "currency": CURRENCY,
+        "currency": currency,
         "subtotal": subtotal,
         "tax_total": tax_total,
         "grand_total": grand_total,
@@ -231,6 +244,12 @@ def build_document(
 # ---------------------------------------------------------------------
 # PDF layout helpers
 # ---------------------------------------------------------------------
+
+def format_amount(amount: float) -> str:
+    """Format money with a comma for thousands: 1234.5 becomes 1,234.50."""
+
+    return f"{amount:,.2f}"
+
 
 def draw_header(
     pdf,
@@ -336,6 +355,7 @@ def draw_table(
     lines,
     layout=0,
     y=None,
+    money=format_amount,
 ):
     """Draw line items using one of four invoice layouts."""
 
@@ -387,8 +407,8 @@ def draw_table(
             item["description"],
             str(item["quantity"]),
             item["unit_of_measure"],
-            f'{item["unit_price"]:,.2f}',
-            f'{item["line_total"]:,.2f}',
+            money(item["unit_price"]),
+            money(item["line_total"]),
         ])
 
     widths = [
@@ -490,23 +510,33 @@ def draw_table(
     )
 
 
-def draw_totals(pdf, lines):
-    """Draw financial totals."""
+def draw_totals(
+    pdf,
+    lines,
+    totals=None,
+    currency=CURRENCY,
+    tax_rate=TAX_RATE,
+    money=format_amount,
+):
+    """Draw financial totals.
 
-    subtotal, tax_total, grand_total = sums(lines)
+    Pass totals to print exact amounts, including deliberately wrong ones.
+    """
+
+    subtotal, tax_total, grand_total = totals or sums(lines, tax_rate)
 
     pdf.setFont("Helvetica", 9)
 
     pdf.drawRightString(
         178 * mm,
         48 * mm,
-        f"Subtotal: ZAR {subtotal:,.2f}",
+        f"Subtotal: {currency} {money(subtotal)}",
     )
 
     pdf.drawRightString(
         178 * mm,
         40 * mm,
-        f"VAT (15%): ZAR {tax_total:,.2f}",
+        f"VAT ({tax_rate:g}%): {currency} {money(tax_total)}",
     )
 
     pdf.setFont("Helvetica-Bold", 10)
@@ -514,7 +544,7 @@ def draw_totals(pdf, lines):
     pdf.drawRightString(
         178 * mm,
         31 * mm,
-        f"TOTAL: ZAR {grand_total:,.2f}",
+        f"TOTAL: {currency} {money(grand_total)}",
     )
 
 
@@ -811,11 +841,244 @@ def write_rows(
 
 
 # ---------------------------------------------------------------------
+# Samples 9-15: duplicates, credit note, flyer and failure cases
+# ---------------------------------------------------------------------
+
+ROTTERDAM_SUPPLIER = (
+    "Rotterdam Port Logistics B.V.",
+    "Waalhaven Zuidzijde 12, 3089 JH Rotterdam, Netherlands",
+    "NL853912674B01",
+)
+
+EUR_VAT_RATE = 21.0
+
+# Swaps "," and "." in one pass, so "3,515.05" becomes "3.515,05".
+EUROPEAN_SEPARATORS = str.maketrans(",.", ".,")
+
+
+def format_european(amount: float) -> str:
+    """Format money the way most of Europe writes it: 3515.05 becomes 3.515,05."""
+
+    return format_amount(amount).translate(EUROPEAN_SEPARATORS)
+
+
+def line_item(
+    line_number: int,
+    item_code: str | None,
+    description: str,
+    quantity: int,
+    unit_of_measure: str,
+    unit_price: float,
+    tax_rate: float = TAX_RATE,
+) -> dict:
+    """Build one line item from fixed values that are easy to check by hand."""
+
+    return {
+        "line_number": line_number,
+        "item_code": item_code,
+        "description": description,
+        "quantity": quantity,
+        "unit_of_measure": unit_of_measure,
+        "unit_price": unit_price,
+
+        # No discount is printed, like on samples 1 to 8.
+        "line_discount": None,
+
+        "line_tax_rate": tax_rate,
+        "line_total": round(quantity * unit_price, 2),
+    }
+
+
+def create_document_pdf(
+    path: Path,
+    document: dict,
+    layout: int = 0,
+    title: str = "TAX INVOICE",
+    money: Callable[[float], str] = format_amount,
+    tax_rate: float = TAX_RATE,
+    note: str | None = None,
+) -> None:
+    """Draw a one-page document from the same dict the answer key uses.
+
+    Because the PDF and the answer key come from one dict, they cannot disagree.
+    """
+
+    supplier = (
+        document["supplier_name"],
+        document["supplier_address"],
+        document["supplier_tax_id"],
+    )
+
+    pdf = canvas.Canvas(
+        str(path),
+        pagesize=A4,
+        invariant=True,
+    )
+
+    draw_header(
+        pdf,
+        supplier,
+        title,
+        document["document_number"],
+        right=(layout == 2),
+        shipment_ref=document["shipment_ref"],
+    )
+
+    if note:
+        # Below the shipment reference and above the table.
+        pdf.setFont("Helvetica", 9)
+        pdf.drawString(18 * mm, A4[1] - 106 * mm, note)
+
+    draw_table(pdf, document["lines"], layout, money=money)
+
+    draw_totals(
+        pdf,
+        document["lines"],
+        totals=(document["subtotal"], document["tax_total"], document["grand_total"]),
+        currency=document["currency"],
+        tax_rate=tax_rate,
+        money=money,
+    )
+
+    pdf.setFont("Helvetica-Oblique", 8)
+    pdf.drawString(18 * mm, 18 * mm, "Synthetic test document")
+
+    pdf.save()
+
+
+def create_flyer(path: Path) -> None:
+    """Draw a marketing flyer. It shows prices, but no document number, bill-to or totals."""
+
+    height = A4[1]
+
+    pdf = canvas.Canvas(
+        str(path),
+        pagesize=A4,
+        invariant=True,
+    )
+
+    pdf.setFont("Helvetica-Bold", 22)
+    pdf.drawString(18 * mm, height - 30 * mm, "Karoo Logistics Group")
+
+    pdf.setFont("Helvetica-Bold", 15)
+    pdf.drawString(18 * mm, height - 42 * mm, "Year-end freight specials")
+
+    offers = [
+        "Durban to Johannesburg, 20ft container: from R 13,999",
+        "Cape Town to Bloemfontein, 40ft container: from R 18,500",
+        "Free warehouse storage for your first 7 days",
+        "Book before 15 December 2026 and save 10%",
+    ]
+
+    pdf.setFont("Helvetica", 11)
+    for row, offer in enumerate(offers):
+        pdf.drawString(24 * mm, height - (60 + row * 10) * mm, "- " + offer)
+
+    pdf.drawString(18 * mm, height - 110 * mm, "To book, email sales@karoo-logistics.example")
+
+    pdf.setFont("Helvetica-Oblique", 8)
+    pdf.drawString(18 * mm, 18 * mm, "Synthetic test document")
+
+    pdf.save()
+
+
+def generate_role_c_samples(writer, original_file: str, original: dict) -> None:
+    """Generate samples 9 to 15 and write their answer-key rows.
+
+    original_file and original are sample 1's file name and data.
+    """
+
+    # Sample 9: a byte-for-byte copy of sample 1, so its SHA-256 hash matches.
+    filename = "sample_09_exact_duplicate_of_01.pdf"
+    shutil.copyfile(OUT / original_file, OUT / filename)
+    write_rows(writer, filename, original)
+
+    # Sample 10: the same invoice in another layout. The file hash is different,
+    # but the business key (supplier + number + type) matches sample 1.
+    filename = "sample_10_reexported_duplicate_of_01.pdf"
+    create_document_pdf(OUT / filename, original, layout=3)
+    write_rows(writer, filename, original)
+
+    # Sample 11: sample 1's invoice number from another supplier. Not a duplicate.
+    filename = "sample_11_same_number_other_supplier.pdf"
+    document = build_document(
+        11,
+        "INVOICE",
+        SUPPLIERS[2],
+        [
+            line_item(1, "FRT-40FT", "40ft container, Cape Town to Bloemfontein", 1, "container", 18950.00),
+            line_item(2, None, "Toll fees", 1, "each", 640.00),
+        ],
+        document_number=original["document_number"],
+    )
+    create_document_pdf(OUT / filename, document, layout=1)
+    write_rows(writer, filename, document)
+
+    # Sample 12: a credit note refunding sample 1's fuel surcharge, so its amounts are negative.
+    filename = "sample_12_credit_note.pdf"
+    surcharge = original["lines"][1]
+    document = build_document(
+        12,
+        "CREDIT_NOTE",
+        SUPPLIERS[0],
+        [
+            line_item(1, None, "Credit: fuel surcharge charged twice", 1, "each", -surcharge["unit_price"]),
+        ],
+        document_number="CN-2026-00012",
+    )
+    create_document_pdf(
+        OUT / filename,
+        document,
+        title="CREDIT NOTE",
+        note="Credit for invoice: " + original["document_number"],
+    )
+    write_rows(writer, filename, document)
+
+    # Sample 13: a marketing flyer, which must be classified as OTHER.
+    filename = "sample_13_marketing_flyer.pdf"
+    create_flyer(OUT / filename)
+    writer.writerow({"sample_file": filename, "document_type": "OTHER"})
+
+    # Sample 14: 8,500.00 + 1,275.00 is 9,775.00, but the document prints 9,975.00,
+    # so validation must send it to review as TOTAL_MISMATCH.
+    filename = "sample_14_wrong_total.pdf"
+    document = build_document(
+        14,
+        "INVOICE",
+        SUPPLIERS[3],
+        [
+            line_item(1, "FRT-20FT", "Container shipment Durban", 1, "container", 8000.00),
+            line_item(2, None, "Fuel surcharge", 1, "each", 500.00),
+        ],
+    )
+    document["grand_total"] = 9975.00
+    create_document_pdf(OUT / filename, document, layout=2)
+    write_rows(writer, filename, document)
+
+    # Sample 15: a euro invoice that writes amounts with comma decimals, e.g. 3.515,05.
+    filename = "sample_15_foreign_currency_eur.pdf"
+    document = build_document(
+        15,
+        "INVOICE",
+        ROTTERDAM_SUPPLIER,
+        [
+            line_item(1, "THC-40", "Terminal handling, Rotterdam", 2, "container", 1234.50, EUR_VAT_RATE),
+            line_item(2, "DOC-EXP", "Export customs documentation", 1, "each", 185.00, EUR_VAT_RATE),
+            line_item(3, "STOR-D", "Port storage", 4, "day", 62.75, EUR_VAT_RATE),
+        ],
+        currency="EUR",
+        tax_rate=EUR_VAT_RATE,
+    )
+    create_document_pdf(OUT / filename, document, money=format_european, tax_rate=EUR_VAT_RATE)
+    write_rows(writer, filename, document)
+
+
+# ---------------------------------------------------------------------
 # Main generation workflow
 # ---------------------------------------------------------------------
 
 def generate_all_samples():
-    """Generate all eight sample PDFs and the answer key."""
+    """Generate all fifteen sample PDFs and the line-level answer key."""
 
     key = EXPECTED_DIR / "expected_outcomes_role_b.csv"
 
@@ -831,6 +1094,9 @@ def generate_all_samples():
         )
 
         writer.writeheader()
+
+        # Samples 9-15 are built from sample 1, so keep each sample's file name and data.
+        written = {}
 
         # Samples 1–4: four different invoice layouts.
         for no, layout in enumerate(range(4), 1):
@@ -856,6 +1122,8 @@ def generate_all_samples():
                 filename,
                 document,
             )
+
+            written[no] = (filename, document)
 
         # Sample 5: multipage invoice with 24 line items.
         filename = "sample_05_multipage_24_lines.pdf"
@@ -964,7 +1232,10 @@ def generate_all_samples():
             document,
         )
 
-    print("\nGenerated Role B samples 1–8:")
+        # Samples 9–15: duplicates, credit note, flyer and failure cases.
+        generate_role_c_samples(writer, *written[1])
+
+    print("\nGenerated samples:")
 
     for pdf_file in sorted(OUT.glob("sample_*.pdf")):
         print(" ", pdf_file.name)

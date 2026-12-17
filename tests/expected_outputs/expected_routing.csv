@@ -1,0 +1,16 @@
+sample_file,expected_result,gmail_label,email_read,reason_code,duplicate_layer,duplicate_of
+sample_01_invoice_layout_a.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_02_invoice_layout_b.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_03_invoice_layout_c.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_04_invoice_layout_d.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_05_multipage_24_lines.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_06_scanned_invoice.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_07_purchase_order.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_08_invoice_with_po_reference.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_09_exact_duplicate_of_01.pdf,DUPLICATE,InvoiceBot/Duplicate,yes,,FILE_HASH,sample_01_invoice_layout_a.pdf
+sample_10_reexported_duplicate_of_01.pdf,DUPLICATE,InvoiceBot/Duplicate,yes,,BUSINESS_KEY,sample_01_invoice_layout_a.pdf
+sample_11_same_number_other_supplier.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_12_credit_note.pdf,PROCESSED,InvoiceBot/Processed,yes,,,
+sample_13_marketing_flyer.pdf,NEEDS_REVIEW,InvoiceBot/NeedsReview,no,NOT_AN_INVOICE,,
+sample_14_wrong_total.pdf,NEEDS_REVIEW,InvoiceBot/NeedsReview,no,TOTAL_MISMATCH,,
+sample_15_foreign_currency_eur.pdf,PROCESSED,InvoiceBot/Processed,yes,,,

@@ -1,11 +1,15 @@
 """Business rules a document must pass before it can be saved."""
 
+import logging
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 
 from invoicebot.dedupe import normalise_name, normalise_number
 from invoicebot.models import DocumentType, ExtractedDocument
+
+# Moji's setup_logger() in logger.py sends these messages to logs/pipeline.log and the terminal.
+logger = logging.getLogger(__name__)
 
 # The brief allows amounts to differ by up to two cents, because of rounding.
 TOLERANCE = Decimal("0.02")
@@ -126,10 +130,20 @@ def check_sign(document: ExtractedDocument) -> ReasonCode | None:
     return None
 
 
+def _log_and_return(document: ExtractedDocument, reasons: list[ReasonCode]) -> list[ReasonCode]:
+    """Write the validator's answer to the pipeline log, then hand it back."""
+    number = document.document_number or "(no number)"
+    if reasons:  # a warning, because a person has to look at it
+        logger.warning("%s %s needs review: %s", document.document_type, number, ", ".join(reasons))
+    else:
+        logger.info("%s %s passed every check.", document.document_type, number)
+    return reasons
+
+
 def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonCode]:
     """Return every reason a person needs to check this document. An empty list means it passed."""
     if document.document_type is DocumentType.OTHER:
-        return [ReasonCode.NOT_AN_INVOICE]
+        return _log_and_return(document, [ReasonCode.NOT_AN_INVOICE])
 
     results = [
         check_document_number(document),
@@ -144,4 +158,4 @@ def reasons_for_review(document: ExtractedDocument, today: date) -> list[ReasonC
         check_grand_total(document),
         check_sign(document),
     ]
-    return [reason for reason in results if reason is not None]
+    return _log_and_return(document, [reason for reason in results if reason is not None])

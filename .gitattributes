@@ -1,0 +1,4 @@
+# PDFs must be stored and checked out byte for byte. ReportLab's PDFs contain
+# only text characters, so without this line Git on Windows would change their
+# line endings, which changes their SHA-256 hash and damages the file.
+*.pdf binary
