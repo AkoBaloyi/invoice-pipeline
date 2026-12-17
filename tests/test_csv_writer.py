@@ -5,7 +5,6 @@ import json
 import re
 from dataclasses import replace
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -168,7 +167,7 @@ def test_values_are_written_as_plain_text(invoice: dict, lines_path: Path) -> No
 
     assert first["document_type"] == "INVOICE"
     assert first["document_date"] == "2026-10-14"
-    assert Decimal(first["line_total"]) == Decimal("29000.00")
+    assert first["line_total"] == "29000.00"  # two decimals, like the brief
     assert first["processed_at"] == "2026-12-10T09:00:00Z"
     assert second["item_code"] == ""  # empty in the data, so an empty cell
 
