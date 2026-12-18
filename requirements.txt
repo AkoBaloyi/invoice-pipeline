@@ -3,6 +3,7 @@ google-auth-oauthlib
 google-auth-httplib2
 google-genai
 pdfplumber
+tenacity
 pdf2image
 pytesseract
 pydantic>=2
