@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +17,7 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
-
+from invoicebot.config import PROJECT_ROOT
 from invoicebot.models import ExtractedDocument
 
 
@@ -26,7 +25,6 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 MAX_RETRIES = 3
 
