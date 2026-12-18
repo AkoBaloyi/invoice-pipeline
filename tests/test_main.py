@@ -362,6 +362,9 @@ def test_csv_write_failure_sends_email_for_review(monkeypatch):
     # Confirm that the CSV writer was called.
     write_rows.assert_called_once()
 
+    # Confirm that the failed attachment was sent to the review queue.
+    main.queue_for_review.assert_called_once()
+
     # The registry must not be updated.
     assert registry.added == []
 
