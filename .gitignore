@@ -8,8 +8,12 @@ token.json
 
 # Generated output and runtime data
 output/
+data/
 data/state/
 data/gmail_test_downloads/
+data/attachments/
+data/extraction_cache/
+data/gemini_extraction_results.json
 
 # Logs
 logs/
@@ -28,6 +32,3 @@ data/gemini_extraction_results.json
 
 # macOS
 .DS_Store
-data/
-
-data/attachments/
