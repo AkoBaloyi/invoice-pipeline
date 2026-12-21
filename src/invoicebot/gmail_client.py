@@ -39,17 +39,37 @@ from tenacity import (
 logger = logging.getLogger(__name__)
 
 
-def is_retryable_gmail_error(error):
-    """Identify temporary Gmail API and network errors."""
 
+# Check whether a Gmail API error should be retried.
+def is_retryable_gmail_error(error):
+
+    # Handle errors returned by the Gmail API.
     if isinstance(error, HttpError):
+
+        # Get the HTTP status code.
         status = error.resp.status
 
+        # Retry temporary server errors and rate-limit responses.
         if status in (429, 500, 502, 503, 504):
             return True
 
+        # Gmail sometimes uses HTTP 403 for rate-limit errors.
         if status == 403:
+
+            # Start with the error message.
             error_message = str(error).lower()
+
+            # Add the response content if it exists.
+            response_content = getattr(error, "content", b"")
+
+            if isinstance(response_content, bytes):
+                error_message += response_content.decode(
+                    "utf-8", errors="ignore"
+                ).lower()
+            else:
+                error_message += str(response_content).lower()
+
+            # Retry only recognised Gmail rate-limit errors.
             return any(
                 reason in error_message
                 for reason in (
@@ -59,13 +79,14 @@ def is_retryable_gmail_error(error):
                 )
             )
 
+        # Do not retry other permanent HTTP errors.
         return False
 
+    # Handle temporary network and connection errors.
     return isinstance(
         error,
-        (TimeoutError, ConnectionError, OSError, httplib2.HttpLib2Error),
+        (TimeoutError, ConnectionError, httplib2.HttpLib2Error),
     )
-
 
 @retry(
     retry=retry_if_exception(is_retryable_gmail_error),

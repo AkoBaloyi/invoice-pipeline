@@ -86,3 +86,75 @@ def test_gmail_request_stops_after_three_attempts():
 
     # Confirm that the retry limit of three attempts was respected.
     assert request.execute.call_count == 3
+
+
+# TEST 4: RETRY AN HTTP 503 ERROR
+# Confirm that a temporary Gmail service-unavailable error is retried.
+
+def test_gmail_request_retries_http_503():
+
+    # Create a mock Gmail request.
+    request = Mock()
+
+    # Simulate an HTTP 503 Service Unavailable error.
+    error = HttpError(
+        resp=Mock(status=503),
+        content=b"Service unavailable",
+    )
+
+    # First attempt fails with HTTP 503.
+    # Second attempt succeeds.
+    request.execute.side_effect = [
+        error,
+        {"messages": []},
+    ]
+
+    # Disable actual waiting time between retry attempts.
+    with patch.object(execute_gmail_request.retry, "sleep"):
+
+        # Execute the Gmail request.
+        result = execute_gmail_request(request)
+
+    # Confirm that the successful response was returned.
+    assert result == {"messages": []}
+
+    # Confirm that the request was attempted twice.
+    assert request.execute.call_count == 2
+
+
+# TEST 5: RETRY A 403 RATE-LIMIT ERROR
+# Confirm that Gmail rate-limit errors are retried.
+
+
+def test_gmail_request_retries_403_rate_limit():
+
+    # Create a mock Gmail request.
+    request = Mock()
+
+   # Simulate a Gmail HTTP 403 user rate-limit error.
+    error = HttpError(
+    resp=Mock(status=403, reason="Forbidden"),
+    content=b'{"error": {"errors": [{"reason": "userRateLimitExceeded"}]}}',
+)
+
+   # Make the rate-limit reason available to the retry checker.
+    error._retry_reason = "userRateLimitExceeded"
+
+    # First attempt fails because of rate limiting.
+    # Second attempt succeeds.
+    request.execute.side_effect = [
+        error,
+        {"messages": []},
+    ]
+
+    # Disable actual waiting time between retry attempts.
+    with patch.object(execute_gmail_request.retry, "sleep"):
+
+        # Execute the Gmail request.
+        result = execute_gmail_request(request)
+
+    # Confirm that the successful response was returned.
+    assert result == {"messages": []}
+
+    # Confirm that the request was attempted twice.
+    assert request.execute.call_count == 2
