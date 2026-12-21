@@ -1,22 +1,32 @@
-
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
 import os
+import socket
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from pydantic import ValidationError
-
+from tenacity import (
+    before_sleep_log,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+)
+from invoicebot.config import PROJECT_ROOT
 from invoicebot.models import ExtractedDocument
 
 
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+
+MAX_RETRIES = 3
 
 
 PROMPT = """
@@ -114,8 +124,8 @@ IMPORTANT RULES:
 16. MULTIPAGE DOCUMENTS:
     - Read and consider ALL pages before extracting document-level
       information or line-level information.
-    - Do not assume that a field is missing simply because it
-      does not appear on the first page.
+    - Do not assume that a field is missing simply because
+      it does not appear on the first page.
     - Information in the totals section may appear only on the
       final page.
     - For multipage invoices, inspect the final page for subtotal,
@@ -154,6 +164,152 @@ Follow the supplied JSON schema exactly.
 """
 
 
+def is_retryable_gemini_error(error: Exception) -> bool:
+    """
+    Identify temporary Gemini API and network errors.
+
+    Retryable HTTP/API status codes:
+        429, 500, 502, 503, 504
+
+    Retryable network errors include connection failures,
+    timeouts and temporary HTTP transport failures.
+
+    Authentication and invalid request errors are not retried.
+    """
+
+    # Check the HTTP/API status code where available.
+    status_code = getattr(error, "code", None)
+
+    if status_code is None:
+        status_code = getattr(error, "status_code", None)
+
+    if status_code is None:
+        status_code = getattr(error, "status", None)
+
+    # Some API exceptions expose the HTTP response instead.
+    if status_code is None:
+        response = getattr(error, "response", None)
+
+        if response is not None:
+            status_code = getattr(
+                response,
+                "status_code",
+                None,
+            )
+
+            if status_code is None:
+                status_code = getattr(
+                    response,
+                    "status",
+                    None,
+                )
+
+    try:
+        status_code = int(status_code)
+    except (TypeError, ValueError):
+        status_code = None
+
+    retryable_status_codes = {
+        429,
+        500,
+        502,
+        503,
+        504,
+    }
+
+    if status_code is not None:
+        return status_code in retryable_status_codes
+
+    # Check the exception class and its parent classes.
+    # The Gemini SDK uses HTTP transport exceptions for
+    # temporary network failures.
+    exception_classes = type(error).__mro__
+
+    exception_names = {
+        cls.__name__
+        for cls in exception_classes
+    }
+
+    exception_modules = {
+        cls.__module__
+        for cls in exception_classes
+    }
+
+    # Standard Python connection and timeout errors.
+    if isinstance(
+        error,
+        (
+            TimeoutError,
+            ConnectionError,
+            socket.timeout,
+        ),
+    ):
+        return True
+
+    # httpx is used by the Google GenAI SDK for HTTP transport.
+    # Check its exception hierarchy without requiring a direct
+    # import of httpx in this module.
+    httpx_transport_errors = {
+        "TransportError",
+        "TimeoutException",
+        "NetworkError",
+        "ConnectError",
+        "ReadError",
+        "WriteError",
+        "RemoteProtocolError",
+    }
+
+    is_httpx_error = any(
+        module.startswith("httpx")
+        for module in exception_modules
+    )
+
+    if is_httpx_error and exception_names.intersection(
+        httpx_transport_errors
+    ):
+        return True
+
+    return False
+
+
+@retry(
+    retry=retry_if_exception(is_retryable_gemini_error),
+    wait=wait_exponential(
+        multiplier=5,
+        min=5,
+        max=10,
+    ),
+    stop=stop_after_attempt(MAX_RETRIES),
+    before_sleep=before_sleep_log(
+        logger,
+        logging.WARNING,
+    ),
+    reraise=True,
+)
+def _generate_gemini_content(
+    client: Any,
+    *,
+    model: str,
+    contents: str,
+    config: Any,
+) -> Any:
+    """
+    Send a request to Gemini with automatic retry handling.
+
+    Maximum attempts: 3
+    Retry delays: 5 seconds, then 10 seconds.
+
+    Only temporary API and network errors are retried.
+    Permanent errors propagate immediately.
+    """
+
+    return client.models.generate_content(
+        model=model,
+        contents=contents,
+        config=config,
+    )
+
+
 def _hash_source(
     text: str,
     pdf_path: str | Path | None,
@@ -164,6 +320,7 @@ def _hash_source(
     Including both ensures that the cache changes if either
     the original PDF or the extracted text changes.
     """
+
     hasher = hashlib.sha256()
 
     if pdf_path is not None:
@@ -196,6 +353,7 @@ def _create_cache_key(
     This prevents older extractions from being reused when
     the prompt, model or Pydantic schema changes.
     """
+
     cache_data = {
         "source_hash": source_hash,
         "model": model,
@@ -226,6 +384,7 @@ def _load_cached_extraction(
     Invalid or unreadable cache entries are ignored so that
     a fresh extraction can be generated.
     """
+
     if not cache_file.exists():
         logger.info(
             "No cached extraction found: %s",
@@ -261,7 +420,7 @@ def extract_invoice_data(
     text: str,
     pdf_path: str | Path | None = None,
     *,
-    cache_dir: str | Path = "data/extraction_cache",
+    cache_dir: str | Path | None = None,
     model_name: str | None = None,
 ) -> ExtractedDocument:
     """
@@ -270,12 +429,16 @@ def extract_invoice_data(
     Gemini's raw JSON response is validated directly against
     the shared ExtractedDocument Pydantic model.
 
+    Temporary Gemini API and network errors are automatically
+    retried up to three attempts.
+
     Successfully validated responses are cached to avoid
     unnecessary API calls.
 
     Returns:
         ExtractedDocument: A validated Pydantic model.
     """
+
     logger.info("Starting AI invoice extraction.")
 
     if not text or not text.strip():
@@ -302,10 +465,21 @@ def extract_invoice_data(
         model,
     )
 
-    cache = Path(cache_dir)
-    cache.mkdir(parents=True, exist_ok=True)
+    cache = (
+        Path(cache_dir)
+        if cache_dir is not None
+        else PROJECT_ROOT / "data" / "extraction_cache"
+    )
 
-    source_hash = _hash_source(text, pdf_path)
+    cache.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    source_hash = _hash_source(
+        text,
+        pdf_path,
+    )
 
     cache_key = _create_cache_key(
         source_hash,
@@ -315,7 +489,9 @@ def extract_invoice_data(
 
     cache_file = cache / f"{cache_key}.json"
 
-    cached_result = _load_cached_extraction(cache_file)
+    cached_result = _load_cached_extraction(
+        cache_file
+    )
 
     if cached_result is not None:
         logger.info(
@@ -340,7 +516,9 @@ def extract_invoice_data(
             "Install the Gemini SDK: pip install google-genai"
         ) from exc
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+    )
 
     full_prompt = (
         PROMPT
@@ -358,7 +536,10 @@ def extract_invoice_data(
         source_hash,
     )
 
-    response = client.models.generate_content(
+    # Gemini API calls are retried automatically if a temporary
+    # API or network error occurs.
+    response = _generate_gemini_content(
+        client,
         model=model,
         contents=full_prompt,
         config=types.GenerateContentConfig(
@@ -367,7 +548,11 @@ def extract_invoice_data(
         ),
     )
 
-    reply_text = getattr(response, "text", None)
+    reply_text = getattr(
+        response,
+        "text",
+        None,
+    )
 
     if not reply_text or not reply_text.strip():
         raise RuntimeError(
@@ -391,13 +576,25 @@ def extract_invoice_data(
         encoding="utf-8",
     )
 
-    usage = getattr(response, "usage_metadata", None)
+    usage = getattr(
+        response,
+        "usage_metadata",
+        None,
+    )
 
     if usage:
         logger.info(
             "Gemini token usage: input=%s, output=%s",
-            getattr(usage, "prompt_token_count", None),
-            getattr(usage, "candidates_token_count", None),
+            getattr(
+                usage,
+                "prompt_token_count",
+                None,
+            ),
+            getattr(
+                usage,
+                "candidates_token_count",
+                None,
+            ),
         )
     else:
         logger.warning(
